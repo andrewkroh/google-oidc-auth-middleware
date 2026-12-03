@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // https://accounts.google.com/.well-known/openid-configuration
@@ -87,6 +88,11 @@ type OIDCConfig struct {
 	// subdomains (e.g., "auth.example.com"). Requires cookie.domain to be set for
 	// cookie sharing across subdomains.
 	RedirectHost string
+
+	// ReturnURLOrigins optionally limits post-login redirects with a central
+	// callback to these exact origins. Without it, any host within Cookie.Domain
+	// is allowed. Neither option proves that a host belongs to a protected router.
+	ReturnURLOrigins []string
 
 	// Prompt is an optional, space-delimited, case-sensitive list of prompts to
 	// present the user. If you don't specify this parameter, the user will be
@@ -162,6 +168,14 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		return nil, fmt.Errorf("oidc.redirectHost is set to %q but cookie.domain "+
 			"is not configured: cookie.domain is required when using a central "+
 			"redirect URI to share cookies across subdomains", config.OIDC.RedirectHost)
+	}
+	if config.OIDC.RedirectHost == "" && len(config.OIDC.ReturnURLOrigins) != 0 {
+		return nil, errors.New("oidc.returnURLOrigins requires oidc.redirectHost; without a central callback, return URLs use relative paths")
+	}
+	for _, origin := range config.OIDC.ReturnURLOrigins {
+		if err := validateConfiguredReturnOrigin(origin, config.Cookie.Insecure); err != nil {
+			return nil, fmt.Errorf("invalid oidc.returnURLOrigins entry %q: %w", origin, err)
+		}
 	}
 
 	// Logging is only enabled when debug=true.
@@ -327,13 +341,17 @@ func (h *authnRedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	originalURL := *r.URL
-	originalURL.Scheme = r.Header.Get("X-Forwarded-Proto")
-	originalURL.Host = r.Header.Get("X-Forwarded-Host")
+	returnURL, err := returnURLForRequest(r, h.config)
+	if err != nil {
+		h.debug.Printf("Rejected return URL for addr=%s with X-Forwarded-Proto=%q, X-Forwarded-Host=%q, path=%q: %v",
+			r.RemoteAddr, r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Host"), r.URL.Path, err)
+		http.Error(w, "Invalid return URL", http.StatusBadRequest)
+		return
+	}
 
-	// Set a singed cookie that holds state and provides CSRF protection.
+	// Set a signed cookie that holds state and provides CSRF protection.
 	expires := time.Now().Add(time.Hour)
-	csrfCookieValue, err := newCSRFCookie(h.signer, expires, n, originalURL.String())
+	csrfCookieValue, err := newCSRFCookie(h.signer, expires, n, returnURL)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -416,6 +434,12 @@ func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
 		return
 	}
+	if err := validateReturnURL(csrfCookie.RedirectURL, h.config); err != nil {
+		h.debug.Printf("Invalid return URL in OIDC callback for addr=%s: %v", r.RemoteAddr, err)
+		deleteCookie(w, r, cookieName, h.config.OIDC.CallbackPath, h.config.Cookie.Domain)
+		http.Error(w, "Not authorized", http.StatusUnauthorized)
+		return
+	}
 
 	deleteCookie(w, r, cookieName, h.config.OIDC.CallbackPath, h.config.Cookie.Domain)
 
@@ -439,7 +463,25 @@ func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	http.Redirect(w, r, csrfCookie.RedirectURL, http.StatusFound)
+	redirectTo(w, csrfCookie.RedirectURL, http.StatusFound)
+}
+
+// redirectTo sends a redirect to a validated return URL. It does not use
+// http.Redirect because that function cleans the path of a relative URL. The
+// cleaning collapses "//" and resolves dot segments, so the user would not
+// return to the exact URL of the original request.
+func redirectTo(w http.ResponseWriter, location string, code int) {
+	// A raw query can hold bytes that are not valid in a header value.
+	var b strings.Builder
+	for i := 0; i < len(location); i++ {
+		if c := location[i]; c >= utf8.RuneSelf {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	w.Header().Set("Location", b.String())
+	w.WriteHeader(code)
 }
 
 type oauthToken struct {
@@ -759,6 +801,118 @@ func redirectURI(r *http.Request, callbackPath, redirectHost string) string {
 		Path:   callbackPath,
 	}
 	return u.String()
+}
+
+// validateReturnOrigin requires a canonical, exact origin. In particular, an
+// entry cannot contain a path, userinfo, query, fragment, or a wildcard.
+func validateReturnOrigin(origin string, insecure bool) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" ||
+		u.ForceQuery || u.String() != origin || strings.ContainsAny(u.Host, "\\*@") ||
+		strings.Contains(u.Host, "..") {
+		return errors.New("must be an exact origin without a path, query, fragment, userinfo, or wildcard")
+	}
+	if u.Scheme != "https" && !(insecure && u.Scheme == "http") {
+		return errors.New("must use https (http requires cookie.insecure)")
+	}
+	// url.Parse does not reject all malformed authorities, including bad ports.
+	if _, err := url.ParseRequestURI(origin + "/"); err != nil || strings.ContainsAny(u.Host, " ,;\t\r\n") {
+		return errors.New("invalid host or port")
+	}
+	return nil
+}
+
+// validateConfiguredReturnOrigin applies validateReturnOrigin and also rejects
+// entries that a browser never sends. The list is matched as exact text, and a
+// browser sends a lowercase host without the default port, so such an entry
+// would reject every login from that site.
+func validateConfiguredReturnOrigin(origin string, insecure bool) error {
+	if err := validateReturnOrigin(origin, insecure); err != nil {
+		return err
+	}
+	u, _ := url.Parse(origin)
+	if u.Host != strings.ToLower(u.Host) {
+		return errors.New("host must be lowercase")
+	}
+	if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		return errors.New("must omit the default port")
+	}
+	return nil
+}
+
+// safeReturnPath requires a path-only URL that a browser cannot read as a
+// reference to another host. A backslash is only a risk directly after the
+// leading slash, where a browser can treat "/\" as "//".
+func safeReturnPath(u *url.URL) error {
+	if u == nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+		u.Fragment != "" || u.RawFragment != "" || !strings.HasPrefix(u.Path, "/") ||
+		strings.HasPrefix(u.Path, "//") || strings.HasPrefix(u.Path, "/\\") ||
+		strings.ContainsAny(u.Path, "\r\n") || strings.ContainsAny(u.RawQuery, "\r\n") {
+		return errors.New("unsafe return path")
+	}
+	return nil
+}
+
+func allowedReturnOrigin(origin string, config *Config) bool {
+	if err := validateReturnOrigin(origin, config.Cookie.Insecure); err != nil {
+		return false
+	}
+	if len(config.OIDC.ReturnURLOrigins) != 0 {
+		for _, allowed := range config.OIDC.ReturnURLOrigins {
+			if origin == allowed {
+				return true
+			}
+		}
+		return false
+	}
+	// A cookie with Domain=.example.com is sent to example.com and its
+	// subdomains. A dot boundary prevents lookalike suffixes from matching.
+	u, _ := url.Parse(origin)
+	domain := strings.TrimPrefix(config.Cookie.Domain, ".")
+	host := u.Hostname()
+	return domain != "" && (strings.EqualFold(host, domain) ||
+		(len(host) > len(domain) && strings.EqualFold(host[len(host)-len(domain)-1:], "."+domain)))
+}
+
+func validateReturnURL(raw string, config *Config) error {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Fragment != "" || u.RawFragment != "" || u.String() != raw || safeReturnPath(&url.URL{
+		Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery,
+	}) != nil {
+		return errors.New("invalid return URL")
+	}
+	if u.IsAbs() || u.Host != "" || u.User != nil {
+		if config.OIDC.RedirectHost == "" {
+			return errors.New("return URL must be relative without a central callback")
+		}
+		origin := u.Scheme + "://" + u.Host
+		if u.User != nil || !allowedReturnOrigin(origin, config) {
+			return errors.New("invalid return origin")
+		}
+		return nil
+	}
+	if config.OIDC.RedirectHost != "" {
+		return errors.New("central callback requires an absolute return URL")
+	}
+	return nil
+}
+
+func returnURLForRequest(r *http.Request, config *Config) (string, error) {
+	if err := safeReturnPath(r.URL); err != nil {
+		return "", err
+	}
+	path := r.URL.String()
+	if config.OIDC.RedirectHost == "" {
+		// A relative path returns to the callback's own origin. The forwarded
+		// scheme and host are not needed for this flow.
+		return path, nil
+	}
+	origin := r.Header.Get("X-Forwarded-Proto") + "://" + r.Header.Get("X-Forwarded-Host")
+	if allowedReturnOrigin(origin, config) {
+		return origin + path, nil
+	}
+	return "", errors.New("return origin is not allowed")
 }
 
 // csrfCookieName adds a "_csrf" suffix to the given name.

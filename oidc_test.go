@@ -678,7 +678,8 @@ func TestConfigValidation(t *testing.T) {
 			name: "valid config with both redirectHost and cookie.domain",
 			config: &Config{
 				OIDC: OIDCConfig{
-					RedirectHost: "auth.example.com",
+					RedirectHost:     "auth.example.com",
+					ReturnURLOrigins: []string{"https://app1.example.com"},
 				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",

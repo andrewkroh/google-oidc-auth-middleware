@@ -87,6 +87,7 @@ services:
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.clientID=${GOOGLE_CLIENT_ID}"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.clientSecret=${GOOGLE_CLIENT_SECRET}"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.secret=${COOKIE_SECRET}"
+      - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.insecure=true"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.path=/protected-multisubdomain"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.domain=.localhost"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.authorized.emails[0]=${TEST_EMAIL}"

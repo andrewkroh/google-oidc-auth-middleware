@@ -20,6 +20,7 @@ client secret. See the [Google developer docs](https://developers.google.com/ide
 | oidc.clientSecret  |                | X        | OAuth client secret                                                                                                                                                               |
 | oidc.callbackPath  | /oidc/callback |          | The path where the OIDC provider will redirect the user after authenticating.                                                                                                     |
 | oidc.redirectHost  |                |          | Optional host override for the OIDC redirect URI. Use this to configure a single, central redirect URI for multiple subdomains (e.g., `auth.example.com`). Requires `cookie.domain` to be set for cookie sharing. |
+| oidc.returnURLOrigins |            |          | Optional list of sites that users can be sent back to after login. It applies only when `oidc.redirectHost` is set. If the list is empty, any site at `cookie.domain` or one of its subdomains is allowed. If the list is set, only the listed sites are allowed. Write each entry as scheme and host, plus the port if it is not the default, e.g., `["https://app1.example.com", "https://app2.example.com:8443"]`. Do not add a path, wildcard, or trailing slash. `http://` entries require `cookie.insecure` to be true. See [Post-login return URLs](#post-login-return-urls). |
 | oidc.prompt        |                |          | A space-delimited, case-sensitive list of prompts to present the user. Possible values are: `none`, `consent`, `select_account`. See [Google's docs](https://developers.google.com/identity/protocols/oauth2/web-server#httprest_1) for more info. |
 | cookie.name        | oidc_auth      |          | Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.                                                                   |
 | cookie.path        | /              |          | You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.                                                                                            |
@@ -37,6 +38,83 @@ client secret. See the [Google developer docs](https://developers.google.com/ide
 `authorized.allowAllAuthenticatedUsers` must be set. `emails` and `domains` can
 be used together. `allowAllAuthenticatedUsers` cannot be used with either list.
 The middleware will not start if none of them is set.
+
+### Post-login return URLs
+
+After a user signs in with Google, the middleware sends them back to the page
+they first asked for. The middleware limits where that return trip can go, so
+that a login cannot be used to send a user to a site you do not control.
+
+#### Without `oidc.redirectHost`
+
+There is nothing to configure. The user always returns to the same site where
+the login started. The middleware remembers only the path and query of the
+original page (for example, `/reports?year=2026`) and never a host name, so
+the `X-Forwarded-Host` header cannot change the destination.
+
+#### With `oidc.redirectHost` (central callback)
+
+The login finishes on one host, such as `auth.example.com`, and the user must
+then be sent to a different host, such as `app1.example.com`. The middleware
+decides which hosts are acceptable in one of two ways:
+
+| Mode                   | How to select it                 | Where users can be sent after login                                                                                      |
+|------------------------|----------------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| Domain-based (default) | Leave `oidc.returnURLOrigins` unset | `cookie.domain` and any of its subdomains. With `.example.com`, that is `example.com`, `app1.example.com`, `a.b.example.com`, and so on. |
+| Exact list             | Set `oidc.returnURLOrigins`      | Only the sites in the list.                                                                                              |
+
+**Domain-based** is the convenient choice. A new application on the domain
+works without a change to the middleware configuration. Use it only if you
+trust every host under `cookie.domain`. A host does **not** have to be
+protected by this middleware to receive a redirect, so an abandoned or
+third-party-hosted subdomain is also a valid destination.
+
+**Exact list** is the strict choice. The list replaces the domain-based rule,
+so you must add every site you protect, and update the list each time you add
+a site. Include the callback host itself if it also serves protected pages.
+
+#### How to write an entry in `oidc.returnURLOrigins`
+
+Each entry is an *origin*: the scheme, the host, and the port if it is not the
+default one. The middleware compares entries to the browser's address as exact
+text. A browser sends the host in lowercase and leaves out the default port,
+so an entry must do the same.
+
+| Entry                            | Accepted | Reason                                          |
+|----------------------------------|----------|-------------------------------------------------|
+| `https://app1.example.com`       | Yes      |                                                 |
+| `https://app1.example.com:8443`  | Yes      | A non-default port must be included.            |
+| `https://app1.example.com/`      | No       | No trailing slash.                              |
+| `https://app1.example.com/admin` | No       | No paths. The whole site is allowed or it is not. |
+| `https://*.example.com`          | No       | No wildcards. Use the domain-based mode instead. |
+| `https://App1.Example.com`       | No       | The host must be lowercase.                     |
+| `https://app1.example.com:443`   | No       | Leave out the default port (443 for `https`, 80 for `http`). |
+| `http://app1.example.com`        | No       | Accepted only when `cookie.insecure` is `true`. |
+
+In both modes, `http` destinations are allowed only when `cookie.insecure` is
+`true`. The middleware will not start if an entry is not valid.
+
+#### What users see when a destination is rejected
+
+- If the destination is not allowed, the middleware responds with
+  `400 Invalid return URL` and does not start the login. It does the same for
+  a request path that a browser could read as another host. Such a path
+  starts with `//` or `/\`. With `debug` enabled, the log shows the rejected
+  host and the reason.
+- The middleware checks the destination a second time when the user comes back
+  from Google. If that check fails, the response is `401 Not authorized`.
+- A login that was in progress while you upgraded to this version can fail
+  the second check. The user only has to open the page again.
+
+#### What these checks do not cover
+
+- Both modes look only at the host name. Neither one confirms that the host
+  is actually behind this middleware. Attach the middleware only to the
+  Traefik routers you intend to protect.
+- The destination is built from the `X-Forwarded-Proto` and `X-Forwarded-Host`
+  headers that Traefik sets. If Traefik is configured to trust these headers
+  from another proxy, that proxy must set them correctly.
+- Register only the callback URLs you use with the OIDC provider.
 
 ## Headers
 
@@ -169,6 +247,9 @@ This feature requires two settings:
 1. **`oidc.redirectHost`**: Set this to a central host that will handle all OIDC callbacks (e.g., `auth.example.com`)
 2. **`cookie.domain`**: Set this to share cookies across all subdomains (e.g., `.example.com`)
 
+Optionally set **`oidc.returnURLOrigins`** to limit users to an exact list of
+return origins rather than any host within `cookie.domain`.
+
 ### Example
 
 ```yaml
@@ -183,6 +264,12 @@ http:
             clientID: example.apps.googleusercontent.com
             clientSecret: fake-secret
             redirectHost: auth.example.com  # Central callback host
+            # Optional: restrict post-login redirects to these exact origins.
+            # Without this list, any host within .example.com is allowed.
+            # returnURLOrigins:
+            #   - https://app1.example.com
+            #   - https://app2.example.com
+            #   - https://app3.example.com
             callbackPath: /oidc/callback
           cookie:
             secret: mySecretKey
