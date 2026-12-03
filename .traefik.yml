@@ -6,6 +6,9 @@ import: github.com/andrewkroh/google-oidc-auth-middleware
 
 summary: Google OpenID Connect authentication middleware.
 
+# The Traefik Plugin Catalog creates the middleware with this configuration.
+# It uses the inline secret options because the catalog has no secret files.
+# In a real configuration, use oidc.clientSecretFile and cookie.secretFile.
 testData:
   oidc:
     clientID: example.apps.googleusercontent.com

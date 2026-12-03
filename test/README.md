@@ -41,6 +41,21 @@ The plugin authorizes users based on:
 - **Email allowlist**: Specific email addresses (`TEST_EMAIL`)
 - **Domain allowlist**: Email domains (`TEST_DOMAIN`)
 
+## Secrets
+
+The Traefik container gets `GOOGLE_CLIENT_SECRET` and `COOKIE_SECRET` as files
+in `/run/secrets`. The `google-auth` and `google-auth-multisubdomain`
+middlewares read them with `oidc.clientSecretFile` and `cookie.secretFile`.
+`TestSecretsNotInTraefikAPI` checks that the Traefik API does not show their
+secret values in any part of the configuration.
+
+The `google-auth-prompt` middleware keeps the inline `oidc.clientSecret` and
+`cookie.secret` options, to test that they continue to work. Inline values are
+visible in the Traefik API and log, so this middleware has its own test values
+and not the secrets from the files. Because of that, a real Google login on
+http://localhost/protected-prompt fails unless you set
+`INLINE_GOOGLE_CLIENT_SECRET` in `.env`.
+
 ## Manual Testing
 
 Start services for manual testing:
