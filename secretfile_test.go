@@ -119,6 +119,42 @@ func TestResolveSecret(t *testing.T) {
 		}
 	})
 
+	t.Run("file of the maximum size is read", func(t *testing.T) {
+		want := strings.Repeat("a", maxSecretFileSize)
+		got, err := resolveSecret(inlineOption, "", fileOption, writeSecretFile(t, want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("got a secret of %d bytes, want %d bytes", len(got), len(want))
+		}
+	})
+
+	t.Run("file larger than the maximum size is an error", func(t *testing.T) {
+		const marker = "secret-marker"
+		path := writeSecretFile(t, marker+strings.Repeat("a", maxSecretFileSize))
+		_, err := resolveSecret(inlineOption, "", fileOption, path)
+		if !errors.Is(err, errConfigSecretFileTooLarge) {
+			t.Fatalf("error = %v, want %v", err, errConfigSecretFileTooLarge)
+		}
+		if !strings.Contains(err.Error(), fileOption) || !strings.Contains(err.Error(), path) {
+			t.Errorf("error = %v, want it to name %s and %s", err, fileOption, path)
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("error %q contains the file content", err)
+		}
+	})
+
+	t.Run("endless device is an error", func(t *testing.T) {
+		if _, err := os.Stat("/dev/zero"); err != nil {
+			t.Skip("/dev/zero is not available")
+		}
+		_, err := resolveSecret(inlineOption, "", fileOption, "/dev/zero")
+		if !errors.Is(err, errConfigSecretFileTooLarge) {
+			t.Errorf("error = %v, want %v", err, errConfigSecretFileTooLarge)
+		}
+	})
+
 	t.Run("empty file is an error", func(t *testing.T) {
 		for _, content := range []string{"", "\n", " \t\r\n"} {
 			path := writeSecretFile(t, content)

@@ -24,6 +24,10 @@ import (
 	"unicode/utf8"
 )
 
+// maxSecretFileSize is the largest secret file, in bytes, that the middleware
+// reads.
+const maxSecretFileSize = 64 * 1024
+
 // https://accounts.google.com/.well-known/openid-configuration
 const (
 	authorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -37,6 +41,7 @@ var (
 	errConfigMissingCookieSecret = errors.New("cookie.secret or cookie.secretFile must be configured")
 	errConfigConflictSecretFile  = errors.New("a secret file option is mutually exclusive with its inline secret option")
 	errConfigEmptySecretFile     = errors.New("secret file is empty")
+	errConfigSecretFileTooLarge  = errors.New("secret file is too large")
 	errConfigMissingAuthorized   = errors.New("authorized.emails, authorized.domains, or authorized.allowAllAuthenticatedUsers must be configured")
 	errConfigConflictAuthorized  = errors.New("authorized.allowAllAuthenticatedUsers is mutually exclusive with authorized.emails and authorized.domains")
 	errEmailNotVerified          = errors.New("email address is not verified by OIDC provider")
@@ -267,8 +272,9 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 // configuration, which is what the file option exists to prevent.
 //
 // White space around the file content is removed, because secret files
-// usually end with a newline. A file that is missing, unreadable, or empty is
-// an error. The returned errors never contain a secret value.
+// usually end with a newline. A file that is missing, unreadable, empty, or
+// larger than maxSecretFileSize is an error. The returned errors never
+// contain a secret value.
 func resolveSecret(inlineOption, inline, fileOption, path string) (string, error) {
 	if path == "" {
 		return inline, nil
@@ -278,9 +284,21 @@ func resolveSecret(inlineOption, inline, fileOption, path string) (string, error
 			errConfigConflictSecretFile, fileOption, inlineOption, inlineOption)
 	}
 
-	content, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("failed to read %s: %w", fileOption, err)
+	}
+	defer f.Close()
+
+	// The limit keeps a path to the wrong file, or to a device such as
+	// /dev/zero, from using all the memory.
+	content, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s: %w", fileOption, err)
+	}
+	if len(content) > maxSecretFileSize {
+		return "", fmt.Errorf("%w: %s=%s is larger than %d bytes",
+			errConfigSecretFileTooLarge, fileOption, path, maxSecretFileSize)
 	}
 
 	secret := strings.TrimSpace(string(content))

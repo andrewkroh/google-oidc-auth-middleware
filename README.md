@@ -240,8 +240,8 @@ and with Kubernetes with a Secret volume.
   start and the error names the option to remove.
 - White space at the start and the end of the file content is removed, so a
   file that ends with a newline works.
-- The middleware does not start if a file is missing, cannot be read, or is
-  empty.
+- The middleware does not start if a file is missing, cannot be read, is
+  empty, or is larger than 64 KiB.
 - The files are read when Traefik creates the middleware. A change to a file
   has no effect on a middleware that is in operation. Restart Traefik after
   you change a secret.
