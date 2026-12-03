@@ -5,9 +5,9 @@
 package google_oidc_auth_middleware
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -27,6 +28,7 @@ import (
 const (
 	authorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
 	tokenEndpoint         = "https://oauth2.googleapis.com/token"
+	jwksEndpoint          = "https://www.googleapis.com/oauth2/v3/certs"
 )
 
 var (
@@ -217,6 +219,7 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		debug:         debug,
 		config:        config,
 		tokenEndpoint: tokenEndpoint,
+		jwksEndpoint:  jwksEndpoint,
 		signer:        cookieSigner,
 	}
 
@@ -396,10 +399,16 @@ func (h *authnRedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 // oidcCallbackHandler handles callbacks from the OIDC provider that contain
 // the auth code.
 type oidcCallbackHandler struct {
-	debug         *log.Logger
-	config        *Config
-	tokenEndpoint string // Provider token endpoint for exchanging token.
-	signer        *cookieSigner
+	debug                  *log.Logger
+	config                 *Config
+	tokenEndpoint          string // Provider token endpoint for exchanging token.
+	jwksEndpoint           string // Provider key endpoint; fixed by New, replaceable in package tests.
+	signer                 *cookieSigner
+	jwksMu                 sync.Mutex
+	jwksKeys               map[string]*rsa.PublicKey
+	jwksExpires            time.Time
+	jwksLastUnknownRefresh time.Time // Last key set that did not hold the requested key ID.
+	jwksLastFailedFetch    time.Time // Last failed request to the key endpoint.
 }
 
 func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -443,16 +452,16 @@ func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	deleteCookie(w, r, cookieName, h.config.OIDC.CallbackPath, h.config.Cookie.Domain)
 
-	token, err := h.exchangeToken(code, redirectURI(r, h.config.OIDC.CallbackPath, h.config.OIDC.RedirectHost))
+	token, err := h.exchangeToken(r.Context(), code, redirectURI(r, h.config.OIDC.CallbackPath, h.config.OIDC.RedirectHost))
 	if err != nil {
 		h.debug.Println("Failed exchanging auth code for token.", err)
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
 		return
 	}
 
-	email, domain, err := parseJWT(token.IDToken)
+	email, domain, err := h.verifyIDToken(r.Context(), token.IDToken, csrfCookie.Nonce)
 	if err != nil {
-		h.debug.Println("Failed parsing email claim from id_token", err)
+		h.debug.Println("Failed validating id_token", err)
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
 		return
 	}
@@ -491,35 +500,50 @@ type oauthToken struct {
 
 // exchangeToken communicates with the OIDC provider's token endpoint to
 // exchange the code for an id_token which will contain the user's identity.
-func (h *oidcCallbackHandler) exchangeToken(code, redirectURI string) (*oauthToken, error) {
-	resp, err := http.PostForm(h.tokenEndpoint,
-		url.Values{
+func (h *oidcCallbackHandler) exchangeToken(ctx context.Context, code, redirectURI string) (*oauthToken, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.tokenEndpoint,
+		strings.NewReader(url.Values{
 			"grant_type":    {"authorization_code"},
 			"client_id":     {h.config.OIDC.ClientID},
 			"client_secret": {h.config.OIDC.ClientSecret},
 			"code":          {code},
 			"redirect_uri":  {redirectURI},
-		})
+		}.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := oidcHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, maxTokenResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed reading response body: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failure response received from token endoint: status=%d, body=%s", resp.StatusCode, body)
+		// Report the OAuth error fields only. They identify a setup problem,
+		// such as redirect_uri_mismatch, and they never hold a token.
+		var oauthErr struct {
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
+		}
+		_ = json.Unmarshal(body, &oauthErr)
+		return nil, fmt.Errorf("failure response received from token endpoint: status=%d, error=%q, error_description=%q",
+			resp.StatusCode, oauthErr.Error, oauthErr.Description)
 	}
 
-	var token *oauthToken
+	var token oauthToken
 	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, fmt.Errorf("failed decoding token response: %w", err)
 	}
-
-	return token, nil
+	if token.IDToken == "" {
+		return nil, errors.New("token response has no id_token")
+	}
+	return &token, nil
 }
 
 func (h *oidcCallbackHandler) setCookie(w http.ResponseWriter, email, domain string) error {
@@ -742,48 +766,6 @@ func nonce() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(nonce), nil
-}
-
-// parseJWT parses a trusted JWT to extract the email and domain (hd)
-// claim. This assumes that the JWT comes from a trusted source (i.e. we get it
-// directly from the OIDC provider over HTTPS).
-//
-// The email_verified claim must be present and true, otherwise an error is
-// returned.
-//
-// The domain value is the domain associated with the Google Workspace
-// or Cloud organization of the user. Provided only if the user belongs to a
-// Google Cloud organization. You must check this claim when restricting access
-// to a resource to only members of certain domains. The absence of this claim
-// indicates that the account does not belong to a Google hosted domain.
-func parseJWT(idToken string) (email, domain string, err error) {
-	parts := strings.Split(idToken, ".")
-	if len(parts) != 3 {
-		return "", "", errors.New("token contains an invalid number of segments")
-	}
-
-	claims, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", "", err
-	}
-
-	var claimMap map[string]any
-	dec := json.NewDecoder(bytes.NewReader(claims))
-	dec.UseNumber()
-	if err = dec.Decode(&claimMap); err != nil {
-		return "", "", err
-	}
-
-	if emailVerified, _ := claimMap["email_verified"].(bool); !emailVerified {
-		return "", "", errEmailNotVerified
-	}
-	email, _ = claimMap["email"].(string)
-	if email == "" {
-		return "", "", errEmailClaimMissing
-	}
-	domain, _ = claimMap["hd"].(string)
-
-	return email, domain, nil
 }
 
 // redirectURI builds a URL based on the request scheme/host plus the given
