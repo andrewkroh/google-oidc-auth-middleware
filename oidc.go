@@ -251,6 +251,11 @@ func (h *cookieAuthzHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isAuthorized(ac.Email, ac.Domain, h.allowEmails, h.allowDomains, h.allowAll) {
 		h.debug.Printf("Received authorized request from user=%s of domain=%s at addr=%s for path=%s",
 			ac.Email, ac.Domain, r.RemoteAddr, r.URL.Path)
+		for name := range r.Header {
+			if isForwardedUserHeader(name) {
+				delete(r.Header, name)
+			}
+		}
 		r.Header.Set("X-Forwarded-User", ac.Email)
 		h.next.ServeHTTP(w, r)
 		return
@@ -267,6 +272,30 @@ AUTH:
 
 	// Authenticate.
 	h.authN.ServeHTTP(w, r)
+}
+
+// isForwardedUserHeader treats valid HTTP field-name punctuation as optional
+// separators, so alternate spellings cannot carry another user to the next handler.
+func isForwardedUserHeader(name string) bool {
+	const identity = "xforwardeduser"
+	i := 0
+	for j := 0; j < len(name); j++ {
+		c := name[j]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			c += 'a' - 'A'
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+			continue
+		default:
+			return false
+		}
+		if i == len(identity) || c != identity[i] {
+			return false
+		}
+		i++
+	}
+	return i == len(identity)
 }
 
 // ############################################
