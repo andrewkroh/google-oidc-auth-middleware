@@ -77,7 +77,8 @@ a site. Include the callback host itself if it also serves protected pages.
 
 Each entry is an *origin*: the scheme, the host, and the port if it is not the
 default one. The middleware compares entries to the browser's address as exact
-text, so write the host in lowercase and leave out port 443 for `https`.
+text. A browser sends the host in lowercase and leaves out the default port,
+so an entry must do the same.
 
 | Entry                            | Accepted | Reason                                          |
 |----------------------------------|----------|-------------------------------------------------|
@@ -86,6 +87,8 @@ text, so write the host in lowercase and leave out port 443 for `https`.
 | `https://app1.example.com/`      | No       | No trailing slash.                              |
 | `https://app1.example.com/admin` | No       | No paths. The whole site is allowed or it is not. |
 | `https://*.example.com`          | No       | No wildcards. Use the domain-based mode instead. |
+| `https://App1.Example.com`       | No       | The host must be lowercase.                     |
+| `https://app1.example.com:443`   | No       | Leave out the default port (443 for `https`, 80 for `http`). |
 | `http://app1.example.com`        | No       | Accepted only when `cookie.insecure` is `true`. |
 
 In both modes, `http` destinations are allowed only when `cookie.insecure` is
@@ -95,8 +98,9 @@ In both modes, `http` destinations are allowed only when `cookie.insecure` is
 
 - If the destination is not allowed, the middleware responds with
   `400 Invalid return URL` and does not start the login. It does the same for
-  a request path that could be read as another host, such as one that starts
-  with `//` or contains a backslash.
+  a request path that a browser could read as another host. Such a path
+  starts with `//` or `/\`. With `debug` enabled, the log shows the rejected
+  host and the reason.
 - The middleware checks the destination a second time when the user comes back
   from Google. If that check fails, the response is `401 Not authorized`.
 - A login that was in progress while you upgraded to this version can fail

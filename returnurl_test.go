@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,9 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 		{"https://user@app.example.com", false},
 		{"https://app.example.com@outside.net", false},
 		{"https://app.example.com:bad", false},
+		{"https://App.Example.com", false},
+		{"https://app.example.com:443", false},
+		{"https://app.example.com:80", true},
 	} {
 		t.Run(tt.origin, func(t *testing.T) {
 			c := testReturnURLConfig()
@@ -317,6 +321,78 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 			}
 			if got := w.Header().Get("Location"); got != "" {
 				t.Errorf("Location = %q, want no redirect", got)
+			}
+		})
+	}
+}
+
+func TestReturnURLRejectionIsLogged(t *testing.T) {
+	c := testReturnURLConfig()
+	c.OIDC.RedirectHost = "auth.example.com"
+	c.Cookie.Domain = ".example.com"
+	var buf strings.Builder
+	h := &authnRedirectHandler{debug: log.New(&buf, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret)}
+	r := httptest.NewRequest("GET", "/resource", nil)
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("X-Forwarded-Host", "outside.net")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	if !strings.Contains(buf.String(), `X-Forwarded-Host="outside.net"`) {
+		t.Errorf("debug log = %q, want the rejected host", buf.String())
+	}
+}
+
+// The user must return to the exact URL of the original request.
+func TestReturnURLRoundTripKeepsPath(t *testing.T) {
+	for _, path := range []string{
+		"/resource?x=1",
+		"/proxy/https://example.org/x?u=//a",
+		"/a/../b",
+		"/a/./b/",
+		"/files/a%5Cb",
+		"/a%2F..%2Fb",
+		"/x?",
+		"/search?q=caf\xc3\xa9",
+	} {
+		t.Run(path, func(t *testing.T) {
+			c := testReturnURLConfig()
+			h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set("X-Forwarded-Proto", "https")
+			r.Header.Set("X-Forwarded-Host", "app.example.com")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("login start status = %d, want 303", w.Code)
+			}
+
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"user@example.com","email_verified":true}`))
+				fmt.Fprintf(w, `{"id_token":"header.%s.signature"}`, claims)
+			}))
+			defer provider.Close()
+			cb := &oidcCallbackHandler{
+				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret), tokenEndpoint: provider.URL,
+			}
+			authURL, err := url.Parse(w.Result().Header.Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r = httptest.NewRequest("GET", "/oidc/callback?code=code&state="+url.QueryEscape(authURL.Query().Get("state")), nil)
+			for _, cookie := range w.Result().Cookies() {
+				r.AddCookie(cookie)
+			}
+			w = httptest.NewRecorder()
+			cb.ServeHTTP(w, r)
+			want := strings.ReplaceAll(path, "\xc3\xa9", "%C3%A9")
+			if got := w.Header().Get("Location"); w.Code != http.StatusFound || got != want {
+				t.Errorf("status = %d, Location = %q; want 302 to %q", w.Code, got, want)
 			}
 		})
 	}

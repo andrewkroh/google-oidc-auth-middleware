@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // https://accounts.google.com/.well-known/openid-configuration
@@ -172,7 +173,7 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		return nil, errors.New("oidc.returnURLOrigins requires oidc.redirectHost; without a central callback, return URLs use relative paths")
 	}
 	for _, origin := range config.OIDC.ReturnURLOrigins {
-		if err := validateReturnOrigin(origin, config.Cookie.Insecure); err != nil {
+		if err := validateConfiguredReturnOrigin(origin, config.Cookie.Insecure); err != nil {
 			return nil, fmt.Errorf("invalid oidc.returnURLOrigins entry %q: %w", origin, err)
 		}
 	}
@@ -342,6 +343,8 @@ func (h *authnRedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 	returnURL, err := returnURLForRequest(r, h.config)
 	if err != nil {
+		h.debug.Printf("Rejected return URL for addr=%s with X-Forwarded-Proto=%q, X-Forwarded-Host=%q, path=%q: %v",
+			r.RemoteAddr, r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Host"), r.URL.Path, err)
 		http.Error(w, "Invalid return URL", http.StatusBadRequest)
 		return
 	}
@@ -460,7 +463,25 @@ func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	http.Redirect(w, r, csrfCookie.RedirectURL, http.StatusFound)
+	redirectTo(w, csrfCookie.RedirectURL, http.StatusFound)
+}
+
+// redirectTo sends a redirect to a validated return URL. It does not use
+// http.Redirect because that function cleans the path of a relative URL. The
+// cleaning collapses "//" and resolves dot segments, so the user would not
+// return to the exact URL of the original request.
+func redirectTo(w http.ResponseWriter, location string, code int) {
+	// A raw query can hold bytes that are not valid in a header value.
+	var b strings.Builder
+	for i := 0; i < len(location); i++ {
+		if c := location[i]; c >= utf8.RuneSelf {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	w.Header().Set("Location", b.String())
+	w.WriteHeader(code)
 }
 
 type oauthToken struct {
@@ -802,10 +823,31 @@ func validateReturnOrigin(origin string, insecure bool) error {
 	return nil
 }
 
+// validateConfiguredReturnOrigin applies validateReturnOrigin and also rejects
+// entries that a browser never sends. The list is matched as exact text, and a
+// browser sends a lowercase host without the default port, so such an entry
+// would reject every login from that site.
+func validateConfiguredReturnOrigin(origin string, insecure bool) error {
+	if err := validateReturnOrigin(origin, insecure); err != nil {
+		return err
+	}
+	u, _ := url.Parse(origin)
+	if u.Host != strings.ToLower(u.Host) {
+		return errors.New("host must be lowercase")
+	}
+	if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		return errors.New("must omit the default port")
+	}
+	return nil
+}
+
+// safeReturnPath requires a path-only URL that a browser cannot read as a
+// reference to another host. A backslash is only a risk directly after the
+// leading slash, where a browser can treat "/\" as "//".
 func safeReturnPath(u *url.URL) error {
 	if u == nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
 		u.Fragment != "" || u.RawFragment != "" || !strings.HasPrefix(u.Path, "/") ||
-		strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") ||
+		strings.HasPrefix(u.Path, "//") || strings.HasPrefix(u.Path, "/\\") ||
 		strings.ContainsAny(u.Path, "\r\n") || strings.ContainsAny(u.RawQuery, "\r\n") {
 		return errors.New("unsafe return path")
 	}
