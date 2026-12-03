@@ -407,7 +407,8 @@ type oidcCallbackHandler struct {
 	jwksMu                 sync.Mutex
 	jwksKeys               map[string]*rsa.PublicKey
 	jwksExpires            time.Time
-	jwksLastUnknownRefresh time.Time
+	jwksLastUnknownRefresh time.Time // Last key set that did not hold the requested key ID.
+	jwksLastFailedFetch    time.Time // Last failed request to the key endpoint.
 }
 
 func (h *oidcCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -524,7 +525,15 @@ func (h *oidcCallbackHandler) exchangeToken(ctx context.Context, code, redirectU
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failure response received from token endpoint: status=%d", resp.StatusCode)
+		// Report the OAuth error fields only. They identify a setup problem,
+		// such as redirect_uri_mismatch, and they never hold a token.
+		var oauthErr struct {
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
+		}
+		_ = json.Unmarshal(body, &oauthErr)
+		return nil, fmt.Errorf("failure response received from token endpoint: status=%d, error=%q, error_description=%q",
+			resp.StatusCode, oauthErr.Error, oauthErr.Description)
 	}
 
 	var token oauthToken

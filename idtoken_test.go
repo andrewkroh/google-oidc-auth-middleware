@@ -162,6 +162,9 @@ func TestCallbackValidatesGoogleIDToken(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// A failed key fetch in one case must not throttle the next case.
+			handler.jwksLastFailedFetch = time.Time{}
+			handler.jwksLastUnknownRefresh = time.Time{}
 			jwksResponse = keyBody
 			if tt.jwks != nil {
 				jwksResponse = tt.jwks
@@ -296,8 +299,7 @@ func TestJWKSCacheUsesResponseFreshnessAndRefreshesUnknownKey(t *testing.T) {
 	stateMu.Lock()
 	body = encodeJWKSet("key-2", rotated)
 	stateMu.Unlock()
-	// Allow the rate-limited unknown-key refresh after the first fetch.
-	h.jwksLastUnknownRefresh = time.Now().Add(-unknownKeyRefreshWait)
+	// The first unknown key ID after a good fetch refreshes immediately.
 	if _, err := h.googlePublicKey(context.Background(), "key-2"); err != nil {
 		t.Fatalf("refresh for rotated key failed: %v", err)
 	}
@@ -316,6 +318,190 @@ func TestJWKSCacheUsesResponseFreshnessAndRefreshesUnknownKey(t *testing.T) {
 	if gotFetches != 2 {
 		t.Fatalf("JWKS fetches = %d, want 2 after refreshed key cache hit", gotFetches)
 	}
+
+	// A key ID that the fresh key set does not hold is throttled, so repeated
+	// unknown key IDs cannot force a fetch on every callback.
+	for i := 0; i < 3; i++ {
+		if _, err := h.googlePublicKey(context.Background(), "key-3"); err != errSigningKeyNotFound {
+			t.Fatalf("googlePublicKey(unknown) error = %v, want %v", err, errSigningKeyNotFound)
+		}
+	}
+	stateMu.Lock()
+	gotFetches = fetches
+	stateMu.Unlock()
+	if gotFetches != 3 {
+		t.Fatalf("JWKS fetches = %d, want 3 after repeated unknown key IDs", gotFetches)
+	}
+	h.jwksLastUnknownRefresh = time.Now().Add(-unknownKeyRefreshWait)
+	if _, err := h.googlePublicKey(context.Background(), "key-3"); err != errSigningKeyNotFound {
+		t.Fatalf("googlePublicKey(unknown) error = %v, want %v", err, errSigningKeyNotFound)
+	}
+	stateMu.Lock()
+	gotFetches = fetches
+	stateMu.Unlock()
+	if gotFetches != 4 {
+		t.Fatalf("JWKS fetches = %d, want 4 after the unknown key wait", gotFetches)
+	}
+}
+
+// A failed key fetch must not block logins after the endpoint recovers.
+func TestJWKSFailedFetchDoesNotBlockLogins(t *testing.T) {
+	provider := newTestProvider(t, "client-id")
+	var stateMu sync.Mutex
+	fail := true
+	fetches := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		fetches++
+		failNow := fail
+		stateMu.Unlock()
+		if failNow {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Cache-Control", "max-age=60")
+		w.Write(provider.jwks)
+	}))
+	defer server.Close()
+	h := &oidcCallbackHandler{jwksEndpoint: server.URL}
+
+	if _, err := h.googlePublicKey(context.Background(), testKeyID); err == nil {
+		t.Fatal("googlePublicKey() succeeded with a failed key endpoint")
+	}
+	// The short wait after a failure stops a second request.
+	if _, err := h.googlePublicKey(context.Background(), testKeyID); err == nil {
+		t.Fatal("googlePublicKey() succeeded with a failed key endpoint")
+	}
+	stateMu.Lock()
+	gotFetches := fetches
+	fail = false
+	stateMu.Unlock()
+	if gotFetches != 1 {
+		t.Fatalf("JWKS fetches = %d, want 1 during the wait after a failure", gotFetches)
+	}
+
+	h.jwksLastFailedFetch = time.Now().Add(-failedKeyFetchWait)
+	if _, err := h.googlePublicKey(context.Background(), testKeyID); err != nil {
+		t.Fatalf("googlePublicKey() after the endpoint recovered: %v", err)
+	}
+}
+
+// The first caller can disconnect during the key fetch. The fetch serves all
+// waiting callbacks, so it must finish and must not count as a failure.
+func TestJWKSFetchIgnoresCallerCancellation(t *testing.T) {
+	provider := newTestProvider(t, "client-id")
+	h := &oidcCallbackHandler{jwksEndpoint: provider.jwksURL}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.googlePublicKey(ctx, testKeyID); err != nil {
+		t.Fatalf("googlePublicKey() with a cancelled caller: %v", err)
+	}
+	if !h.jwksLastFailedFetch.IsZero() {
+		t.Error("a cancelled caller was recorded as a failed fetch")
+	}
+}
+
+func TestTokenEndpointErrorIsReported(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":"redirect_uri_mismatch","error_description":"Bad Request"}`)
+	}))
+	defer server.Close()
+	h := &oidcCallbackHandler{config: CreateConfig(), tokenEndpoint: server.URL}
+	_, err := h.exchangeToken(context.Background(), "code", "https://app.example.com/oidc/callback")
+	if err == nil || !strings.Contains(err.Error(), `status=400, error="redirect_uri_mismatch", error_description="Bad Request"`) {
+		t.Errorf("exchangeToken() error = %v, want the status and the OAuth error fields", err)
+	}
+}
+
+const testKeyID = "test-key"
+
+var (
+	testKeyOnce sync.Once
+	testKey     *rsa.PrivateKey
+)
+
+// testProvider is a local OIDC provider. Its token endpoint returns an ID
+// token that is signed with the key that its keys endpoint serves.
+type testProvider struct {
+	tokenURL string
+	jwksURL  string
+	jwks     []byte
+
+	mu    sync.Mutex
+	nonce string
+	calls int
+}
+
+// newTestProvider starts a provider that issues valid tokens for clientID.
+// Call setNonce with the nonce of the CSRF cookie before the callback.
+func newTestProvider(t *testing.T, clientID string) *testProvider {
+	t.Helper()
+	testKeyOnce.Do(func() {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testKey = key
+	})
+	encode := func(v any) string {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(data)
+	}
+	jwks, err := json.Marshal(map[string]any{"keys": []any{map[string]string{
+		"kid": testKeyID, "kty": "RSA", "alg": "RS256", "use": "sig",
+		"n": base64.RawURLEncoding.EncodeToString(testKey.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(testKey.E)).Bytes()),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &testProvider{jwks: jwks}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			p.mu.Lock()
+			p.calls++
+			nonce := p.nonce
+			p.mu.Unlock()
+			input := encode(map[string]string{"alg": "RS256", "kid": testKeyID}) + "." + encode(map[string]any{
+				"iss": "https://accounts.google.com", "aud": clientID,
+				"exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+				"email": "user@example.com", "email_verified": true,
+			})
+			hash := sha256.Sum256([]byte(input))
+			sig, err := rsa.SignPKCS1v15(rand.Reader, testKey, crypto.SHA256, hash[:])
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"id_token": input + "." + base64.RawURLEncoding.EncodeToString(sig)})
+		case "/keys":
+			w.Header().Set("Cache-Control", "max-age=60")
+			w.Write(jwks)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	p.tokenURL = server.URL + "/token"
+	p.jwksURL = server.URL + "/keys"
+	return p
+}
+
+func (p *testProvider) setNonce(nonce string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.nonce = nonce
+}
+
+func (p *testProvider) tokenCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
 }
 
 func TestJWKSCacheLifetime(t *testing.T) {

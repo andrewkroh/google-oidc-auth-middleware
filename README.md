@@ -11,6 +11,11 @@ client secret. See the [Google developer docs](https://developers.google.com/ide
 - Install the plugin to Traefik using static config.
 - Configure the middleware in dynamic config.
 - Associate a service to the middleware.
+- Allow Traefik to make outbound HTTPS requests to `oauth2.googleapis.com` and
+`www.googleapis.com`. The middleware exchanges the login code at the first
+host. It downloads Google's public signing keys from the second host to verify
+each ID token, and caches the keys for the lifetime that Google states. Logins
+fail if either host is not reachable.
 
 ## Configuration
 

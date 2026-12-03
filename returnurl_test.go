@@ -2,8 +2,6 @@ package google_oidc_auth_middleware
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -291,15 +289,11 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 				c.Cookie.Domain = ".example.com"
 				c.OIDC.ReturnURLOrigins = []string{"https://app.example.com"}
 			}
-			called := false
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				called = true
-				claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"user@example.com","email_verified":true}`))
-				fmt.Fprintf(w, `{"id_token":"header.%s.signature"}`, claims)
-			}))
-			defer provider.Close()
+			provider := newTestProvider(t, c.OIDC.ClientID)
+			provider.setNonce("state")
 			h := &oidcCallbackHandler{
-				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret), tokenEndpoint: provider.URL,
+				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret),
+				tokenEndpoint: provider.tokenURL, jwksEndpoint: provider.jwksURL,
 			}
 			// A valid signature does not make a URL from a previous flow safe to use.
 			value, err := newCSRFCookie(h.signer, time.Now().Add(time.Hour), "state", tt.raw)
@@ -310,10 +304,15 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: csrfCookieName(c.Cookie.Name), Value: value})
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			// This mock token lacks a valid signature. An allowed return URL
-			// reaches the token endpoint, but identity validation still fails.
-			if w.Code != http.StatusUnauthorized || called != tt.allowed {
-				t.Errorf("status = %d, token endpoint called = %v; want 401, called = %v", w.Code, called, tt.allowed)
+			called := provider.tokenCalls() != 0
+			if tt.allowed {
+				if w.Code != http.StatusFound || !called || w.Header().Get("Location") != tt.raw {
+					t.Errorf("status = %d, token endpoint called = %v, Location = %q; want 302 to %q", w.Code, called, w.Header().Get("Location"), tt.raw)
+				}
+				return
+			}
+			if w.Code != http.StatusUnauthorized || called {
+				t.Errorf("status = %d, token endpoint called = %v; want 401 before token exchange", w.Code, called)
 			}
 			if got := w.Header().Get("Location"); got != "" {
 				t.Errorf("Location = %q, want no redirect", got)
@@ -368,19 +367,18 @@ func TestReturnURLRoundTripKeepsPath(t *testing.T) {
 				t.Fatalf("login start status = %d, want 303", w.Code)
 			}
 
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"user@example.com","email_verified":true}`))
-				fmt.Fprintf(w, `{"id_token":"header.%s.signature"}`, claims)
-			}))
-			defer provider.Close()
-			cb := &oidcCallbackHandler{
-				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret), tokenEndpoint: provider.URL,
-			}
 			authURL, err := url.Parse(w.Result().Header.Get("Location"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			r = httptest.NewRequest("GET", "/oidc/callback?code=code&state="+url.QueryEscape(authURL.Query().Get("state")), nil)
+			state := authURL.Query().Get("state")
+			provider := newTestProvider(t, c.OIDC.ClientID)
+			provider.setNonce(authURL.Query().Get("nonce"))
+			cb := &oidcCallbackHandler{
+				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret),
+				tokenEndpoint: provider.tokenURL, jwksEndpoint: provider.jwksURL,
+			}
+			r = httptest.NewRequest("GET", "/oidc/callback?code=code&state="+url.QueryEscape(state), nil)
 			for _, cookie := range w.Result().Cookies() {
 				r.AddCookie(cookie)
 			}

@@ -27,7 +27,10 @@ const (
 	maxIDTokenBytes       = 16 << 10
 	maxJWKSCacheLifetime  = 24 * time.Hour
 	unknownKeyRefreshWait = 30 * time.Second
+	failedKeyFetchWait    = time.Second
 )
+
+var errSigningKeyNotFound = errors.New("Google signing key not found")
 
 // The production handler uses Google's fixed endpoints. Do not follow a redirect
 // from either endpoint to a different host when retrieving identity material.
@@ -142,49 +145,69 @@ func (h *oidcCallbackHandler) verifyIDToken(ctx context.Context, token, nonce st
 	return claims.Email, claims.Domain, nil
 }
 
+// googlePublicKey returns the Google signing key with the given key ID. It
+// holds the mutex during a fetch, so concurrent callbacks share one request.
 func (h *oidcCallbackHandler) googlePublicKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	h.jwksMu.Lock()
 	defer h.jwksMu.Unlock()
 	now := time.Now()
 
 	key := h.jwksKeys[kid]
-	cacheFresh := now.Before(h.jwksExpires)
-	if cacheFresh {
-		if key != nil {
-			return key, nil
-		}
+	if key != nil && now.Before(h.jwksExpires) {
+		return key, nil
 	}
-	// Refresh for an unknown key to support key rotation. Limit retries even
-	// when the current set is stale or the endpoint does not advertise caching,
-	// so arbitrary kid values cannot force a fetch on every callback.
+	// Refresh for an unknown key to support key rotation. After a key set that
+	// does not hold the key ID, wait before the next refresh, so arbitrary kid
+	// values cannot force a fetch on every callback.
 	if key == nil && now.Sub(h.jwksLastUnknownRefresh) < unknownKeyRefreshWait {
-		return nil, errors.New("Google signing key not found")
+		return nil, errSigningKeyNotFound
 	}
-	// Throttle failed requests and unknown-key refreshes so repeated callbacks
-	// cannot hammer an unavailable endpoint or send arbitrary key IDs to it.
-	if key == nil {
-		h.jwksLastUnknownRefresh = now
+	// Wait a short time after a failed fetch, so repeated callbacks cannot
+	// hammer an unavailable endpoint. The wait is short because a transient
+	// failure must not block logins after the endpoint recovers.
+	if now.Sub(h.jwksLastFailedFetch) < failedKeyFetchWait {
+		return nil, errors.New("Google keys are unavailable: a recent request to the keys endpoint failed")
 	}
 
+	// The result serves every waiting callback, so the fetch must not stop
+	// when the first caller disconnects. The HTTP client timeout still applies.
+	keys, lifetime, err := h.fetchGooglePublicKeys(context.WithoutCancel(ctx), now)
+	if err != nil {
+		h.jwksLastFailedFetch = now
+		return nil, err
+	}
+	h.jwksKeys = keys
+	h.jwksExpires = now.Add(lifetime)
+	key = keys[kid]
+	if key == nil {
+		h.jwksLastUnknownRefresh = now
+		return nil, errSigningKeyNotFound
+	}
+	return key, nil
+}
+
+// fetchGooglePublicKeys retrieves the key set and returns its usable RSA
+// signing keys with the freshness lifetime of the response.
+func (h *oidcCallbackHandler) fetchGooglePublicKeys(ctx context.Context, now time.Time) (map[string]*rsa.PublicKey, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.jwksEndpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	resp, err := oidcHTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve Google keys: %w", err)
+		return nil, 0, fmt.Errorf("failed to retrieve Google keys: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Google keys endpoint returned status %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("Google keys endpoint returned status %d", resp.StatusCode)
 	}
 	body, err := readBounded(resp.Body, maxJWKSResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var set jwkSet
 	if err := json.Unmarshal(body, &set); err != nil {
-		return nil, fmt.Errorf("invalid Google keys response: %w", err)
+		return nil, 0, fmt.Errorf("invalid Google keys response: %w", err)
 	}
 	keys := make(map[string]*rsa.PublicKey, len(set.Keys))
 	seenKeyIDs := make(map[string]struct{}, len(set.Keys))
@@ -221,16 +244,9 @@ func (h *oidcCallbackHandler) googlePublicKey(ctx context.Context, kid string) (
 		}
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("Google keys response contains no usable RSA signing keys")
+		return nil, 0, errors.New("Google keys response contains no usable RSA signing keys")
 	}
-	h.jwksKeys = keys
-	ttl := jwksCacheLifetime(resp.Header, now)
-	h.jwksExpires = now.Add(ttl)
-	key = keys[kid]
-	if key == nil {
-		return nil, errors.New("Google signing key not found")
-	}
-	return key, nil
+	return keys, jwksCacheLifetime(resp.Header, now), nil
 }
 
 // jwksCacheLifetime returns a bounded freshness lifetime from HTTP cache
