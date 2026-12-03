@@ -23,9 +23,13 @@ const (
 	protectedURL               = "http://localhost/protected"
 	protectedPromptURL         = "http://localhost/protected-prompt"
 	protectedMultisubdomainURL = "http://localhost/protected-multisubdomain"
+	traefikAPIURL              = "http://localhost:18080/api"
 )
 
-var cookieSecret = getEnvOrDefault("COOKIE_SECRET", "test-hmac-secret")
+var (
+	cookieSecret = getEnvOrDefault("COOKIE_SECRET", "test-hmac-secret")
+	clientSecret = getEnvOrDefault("GOOGLE_CLIENT_SECRET", "your-client-secret")
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv("INTEG_TEST") == "" {
@@ -495,6 +499,89 @@ func makeRequestWithCookie(t *testing.T, secret string, expirationTime time.Time
 
 	// Make the request.
 	return client.Do(req)
+}
+
+// TestSecretsNotInTraefikAPI verifies that the Traefik API, which also feeds
+// the dashboard, does not show the secrets of the middlewares that read them
+// from files. TestValidCookie proves that the cookie secret from the file is
+// the one in use. The google-auth-prompt middleware keeps the inline options,
+// to test that existing configurations continue to work.
+func TestSecretsNotInTraefikAPI(t *testing.T) {
+	t.Parallel()
+
+	resp, err := http.Get(traefikAPIURL + "/http/middlewares?per_page=100")
+	if err != nil {
+		t.Fatalf("http.Get failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("StatusCode got %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	var middlewares []struct {
+		Name   string                     `json:"name"`
+		Status string                     `json:"status"`
+		Error  []string                   `json:"error"`
+		Plugin map[string]json.RawMessage `json:"plugin"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&middlewares); err != nil {
+		t.Fatalf("decoding the middlewares failed: %v", err)
+	}
+
+	// Value true means that the middleware reads its secrets from files.
+	want := map[string]bool{
+		"google-auth@docker":                true,
+		"google-auth-multisubdomain@docker": true,
+		"google-auth-prompt@docker":         false,
+	}
+	for _, m := range middlewares {
+		raw, ok := m.Plugin["google-oidc-auth-middleware"]
+		if !ok {
+			continue
+		}
+		usesFiles, ok := want[m.Name]
+		if !ok {
+			t.Errorf("unexpected middleware %s", m.Name)
+			continue
+		}
+		delete(want, m.Name)
+
+		if m.Status != "enabled" || len(m.Error) != 0 {
+			t.Errorf("middleware %s: status=%q error=%v, want enabled without errors", m.Name, m.Status, m.Error)
+		}
+
+		var config struct {
+			OIDC   map[string]interface{} `json:"oidc"`
+			Cookie map[string]interface{} `json:"cookie"`
+		}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatalf("middleware %s: json.Unmarshal failed: %v", m.Name, err)
+		}
+		_, hasClientSecret := config.OIDC["clientSecret"]
+		_, hasCookieSecret := config.Cookie["secret"]
+
+		if !usesFiles {
+			if !hasClientSecret || !hasCookieSecret {
+				t.Errorf("middleware %s: want the inline secret options", m.Name)
+			}
+			continue
+		}
+		if v, _ := config.OIDC["clientSecretFile"].(string); v == "" {
+			t.Errorf("middleware %s: oidc.clientSecretFile is not set", m.Name)
+		}
+		if v, _ := config.Cookie["secretFile"].(string); v == "" {
+			t.Errorf("middleware %s: cookie.secretFile is not set", m.Name)
+		}
+		if hasClientSecret || strings.Contains(string(raw), clientSecret) {
+			t.Errorf("middleware %s: the OAuth client secret is in the Traefik API", m.Name)
+		}
+		if hasCookieSecret || strings.Contains(string(raw), cookieSecret) {
+			t.Errorf("middleware %s: the cookie secret is in the Traefik API", m.Name)
+		}
+	}
+	for name := range want {
+		t.Errorf("middleware %s not found", name)
+	}
 }
 
 func getEnvOrDefault(key, defaultValue string) string {

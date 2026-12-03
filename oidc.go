@@ -34,7 +34,9 @@ const (
 var (
 	errExpiredCookie             = errors.New("cookie is expired")
 	errInvalidCookieSignature    = errors.New("invalid cookie signature")
-	errConfigMissingCookieSecret = errors.New("cookie.secret must be configured")
+	errConfigMissingCookieSecret = errors.New("cookie.secret or cookie.secretFile must be configured")
+	errConfigConflictSecretFile  = errors.New("a secret file option is mutually exclusive with its inline secret option")
+	errConfigEmptySecretFile     = errors.New("secret file is empty")
 	errConfigMissingAuthorized   = errors.New("authorized.emails, authorized.domains, or authorized.allowAllAuthenticatedUsers must be configured")
 	errConfigConflictAuthorized  = errors.New("authorized.allowAllAuthenticatedUsers is mutually exclusive with authorized.emails and authorized.domains")
 	errEmailNotVerified          = errors.New("email address is not verified by OIDC provider")
@@ -52,11 +54,17 @@ type Config struct {
 type CookieConfig struct {
 	Name     string // Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.
 	Path     string // You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.
-	Secret   string // Secret is the HMAC key and helps provide integrity protection for cookies.
+	Secret   string // Secret is the HMAC key and helps provide integrity protection for cookies. Mutually exclusive with SecretFile.
 	Duration string // Validity period for new cookies. Users are granted access for this length of time regardless of changes to user's account in the OIDC provider.
 	Insecure bool   // Only set this if you are using HTTP.
 	SameSite string // SameSite attribute for cookies. Options: "Strict", "Lax", "None". Defaults to "Lax".
 	Domain   string // Domain attribute for cookies. Use this to share cookies across subdomains (e.g., ".example.com"). Must start with a dot (which Go strips when sending Set-Cookie headers, but the subdomain-sharing behavior is preserved).
+
+	// SecretFile is the path to a file that contains the HMAC key. Use it
+	// instead of Secret to keep the key out of the Traefik configuration, which
+	// Traefik shows in its API, dashboard, and debug log. Mutually exclusive
+	// with Secret.
+	SecretFile string
 
 	duration time.Duration // Parsed Duration value.
 	sameSite http.SameSite // Parsed SameSite value.
@@ -78,8 +86,15 @@ type OIDCConfig struct {
 	// The OAuth Client ID from the provider for OIDC roles.
 	ClientID string
 
-	// The OAuth Client Secret from the provider for OIDC roles.
+	// The OAuth Client Secret from the provider for OIDC roles. Mutually
+	// exclusive with ClientSecretFile.
 	ClientSecret string
+
+	// ClientSecretFile is the path to a file that contains the OAuth Client
+	// Secret. Use it instead of ClientSecret to keep the secret out of the
+	// Traefik configuration, which Traefik shows in its API, dashboard, and
+	// debug log. Mutually exclusive with ClientSecret.
+	ClientSecretFile string
 
 	// The path where the OIDC provider will redirect user after authenticating.
 	CallbackPath string
@@ -124,9 +139,22 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	if config.Cookie.duration, err = time.ParseDuration(config.Cookie.Duration); err != nil {
 		return nil, fmt.Errorf("invalid cookie duration: %w", err)
 	}
-	if config.Cookie.Secret == "" {
+
+	// Secrets read from files are kept in local variables. They are not written
+	// back to config, because Traefik can pass the same config value to New
+	// more than once.
+	cookieSecret, err := resolveSecret("cookie.secret", config.Cookie.Secret, "cookie.secretFile", config.Cookie.SecretFile)
+	if err != nil {
+		return nil, err
+	}
+	if cookieSecret == "" {
 		return nil, errConfigMissingCookieSecret
 	}
+	clientSecret, err := resolveSecret("oidc.clientSecret", config.OIDC.ClientSecret, "oidc.clientSecretFile", config.OIDC.ClientSecretFile)
+	if err != nil {
+		return nil, err
+	}
+
 	hasEmails, hasDomains := len(config.Authorized.Emails) > 0, len(config.Authorized.Domains) > 0
 	switch {
 	case config.Authorized.AllowAllAuthenticatedUsers && (hasEmails || hasDomains):
@@ -193,7 +221,7 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 			config.OIDC.ClientID)
 	}
 
-	cookieSigner := newCookieSigner(config.Cookie.Secret)
+	cookieSigner := newCookieSigner(cookieSecret)
 
 	authnHandler := &authnRedirectHandler{
 		debug:                 debug,
@@ -218,6 +246,7 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	callbackHandler := &oidcCallbackHandler{
 		debug:         debug,
 		config:        config,
+		clientSecret:  clientSecret,
 		tokenEndpoint: tokenEndpoint,
 		jwksEndpoint:  jwksEndpoint,
 		signer:        cookieSigner,
@@ -230,6 +259,35 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		}
 		authzHandler.ServeHTTP(w, r)
 	}), nil
+}
+
+// resolveSecret returns the secret from the inline option or, when the file
+// option is set, from that file. The two options are mutually exclusive: an
+// inline value that is left in place stays visible in the Traefik
+// configuration, which is what the file option exists to prevent.
+//
+// White space around the file content is removed, because secret files
+// usually end with a newline. A file that is missing, unreadable, or empty is
+// an error. The returned errors never contain a secret value.
+func resolveSecret(inlineOption, inline, fileOption, path string) (string, error) {
+	if path == "" {
+		return inline, nil
+	}
+	if inline != "" {
+		return "", fmt.Errorf("%w: %s was set together with %s; remove %s",
+			errConfigConflictSecretFile, fileOption, inlineOption, inlineOption)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s: %w", fileOption, err)
+	}
+
+	secret := strings.TrimSpace(string(content))
+	if secret == "" {
+		return "", fmt.Errorf("%w: %s=%s", errConfigEmptySecretFile, fileOption, path)
+	}
+	return secret, nil
 }
 
 // ############################################
@@ -401,6 +459,7 @@ func (h *authnRedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 type oidcCallbackHandler struct {
 	debug                  *log.Logger
 	config                 *Config
+	clientSecret           string // OAuth client secret, from oidc.clientSecret or oidc.clientSecretFile.
 	tokenEndpoint          string // Provider token endpoint for exchanging token.
 	jwksEndpoint           string // Provider key endpoint; fixed by New, replaceable in package tests.
 	signer                 *cookieSigner
@@ -505,7 +564,7 @@ func (h *oidcCallbackHandler) exchangeToken(ctx context.Context, code, redirectU
 		strings.NewReader(url.Values{
 			"grant_type":    {"authorization_code"},
 			"client_id":     {h.config.OIDC.ClientID},
-			"client_secret": {h.config.OIDC.ClientSecret},
+			"client_secret": {h.clientSecret},
 			"code":          {code},
 			"redirect_uri":  {redirectURI},
 		}.Encode()))

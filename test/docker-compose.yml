@@ -1,3 +1,9 @@
+secrets:
+  oidc_client_secret:
+    environment: GOOGLE_CLIENT_SECRET
+  cookie_secret:
+    environment: COOKIE_SECRET
+
 services:
   traefik:
     image: traefik:v3
@@ -21,9 +27,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ..:/plugins-local/src/github.com/andrewkroh/google-oidc-auth-middleware:ro
-    environment:
-      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
-      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+    # The google-auth and google-auth-multisubdomain middlewares read their
+    # secrets from these files, so that the secrets do not appear in their
+    # container labels or in their configuration in the Traefik API.
+    secrets:
+      - oidc_client_secret
+      - cookie_secret
     depends_on:
       - protected
       - unprotected
@@ -42,8 +51,8 @@ services:
       - "traefik.http.routers.protected.middlewares=google-auth,strip-prefix"
       - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.oidc.callbackPath=/protected/oidc/callback"
       - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.oidc.clientID=${GOOGLE_CLIENT_ID}"
-      - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.oidc.clientSecret=${GOOGLE_CLIENT_SECRET}"
-      - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.cookie.secret=${COOKIE_SECRET}"
+      - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.oidc.clientSecretFile=/run/secrets/oidc_client_secret"
+      - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.cookie.secretFile=/run/secrets/cookie_secret"
       - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.cookie.path=/protected"
       - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.authorized.emails[0]=${TEST_EMAIL}"
       - "traefik.http.middlewares.google-auth.plugin.google-oidc-auth-middleware.authorized.domains[0]=${TEST_DOMAIN}"
@@ -63,6 +72,7 @@ services:
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.prompt=select_account"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.callbackPath=/protected-prompt/oidc/callback"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.clientID=${GOOGLE_CLIENT_ID}"
+      # This middleware keeps the inline secret options, to test that they continue to work.
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.clientSecret=${GOOGLE_CLIENT_SECRET}"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.cookie.secret=${COOKIE_SECRET}"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.cookie.path=/protected-prompt"
@@ -85,8 +95,8 @@ services:
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.callbackPath=/protected-multisubdomain/oidc/callback"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.redirectHost=auth.localhost"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.clientID=${GOOGLE_CLIENT_ID}"
-      - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.clientSecret=${GOOGLE_CLIENT_SECRET}"
-      - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.secret=${COOKIE_SECRET}"
+      - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.oidc.clientSecretFile=/run/secrets/oidc_client_secret"
+      - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.secretFile=/run/secrets/cookie_secret"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.insecure=true"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.path=/protected-multisubdomain"
       - "traefik.http.middlewares.google-auth-multisubdomain.plugin.google-oidc-auth-middleware.cookie.domain=.localhost"

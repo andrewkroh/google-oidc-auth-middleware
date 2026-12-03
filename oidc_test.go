@@ -783,7 +783,7 @@ func TestConfigValidation(t *testing.T) {
 				},
 			},
 			wantErr:     true,
-			errContains: "cookie.secret must be configured",
+			errContains: "cookie.secret or cookie.secretFile must be configured",
 		},
 		{
 			name: "allowAllAuthenticatedUsers does not skip redirectHost validation",

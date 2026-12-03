@@ -22,14 +22,16 @@ fail if either host is not reachable.
 | Option             | Default        | Required | Description                                                                                                                                                                       |
 |--------------------|----------------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | oidc.clientID      |                | X        | OAuth client ID                                                                                                                                                                   |
-| oidc.clientSecret  |                | X        | OAuth client secret                                                                                                                                                               |
+| oidc.clientSecret  |                | \*\*     | OAuth client secret                                                                                                                                                               |
+| oidc.clientSecretFile |             | \*\*     | Path to a file that contains the OAuth client secret. See [Reading secrets from files](#reading-secrets-from-files). |
 | oidc.callbackPath  | /oidc/callback |          | The path where the OIDC provider will redirect the user after authenticating.                                                                                                     |
 | oidc.redirectHost  |                |          | Optional host override for the OIDC redirect URI. Use this to configure a single, central redirect URI for multiple subdomains (e.g., `auth.example.com`). Requires `cookie.domain` to be set for cookie sharing. |
 | oidc.returnURLOrigins |            |          | Optional list of sites that users can be sent back to after login. It applies only when `oidc.redirectHost` is set. If the list is empty, any site at `cookie.domain` or one of its subdomains is allowed. If the list is set, only the listed sites are allowed. Write each entry as scheme and host, plus the port if it is not the default, e.g., `["https://app1.example.com", "https://app2.example.com:8443"]`. Do not add a path, wildcard, or trailing slash. `http://` entries require `cookie.insecure` to be true. See [Post-login return URLs](#post-login-return-urls). |
 | oidc.prompt        |                |          | A space-delimited, case-sensitive list of prompts to present the user. Possible values are: `none`, `consent`, `select_account`. See [Google's docs](https://developers.google.com/identity/protocols/oauth2/web-server#httprest_1) for more info. |
 | cookie.name        | oidc_auth      |          | Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.                                                                   |
 | cookie.path        | /              |          | You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.                                                                                            |
-| cookie.secret      |                | X        | Secret is the HMAC key for cookie signing, and helps provide integrity protection for cookies.                                                                                    |
+| cookie.secret      |                | \*\*     | Secret is the HMAC key for cookie signing, and helps provide integrity protection for cookies.                                                                                    |
+| cookie.secretFile  |                | \*\*     | Path to a file that contains the HMAC key for cookie signing. See [Reading secrets from files](#reading-secrets-from-files). |
 | cookie.duration    | 24h            |          | Validity period for new cookies. Users are granted access for this length of time regardless of changes to user's account in the OIDC provider. Removing a user in Google does not invalidate an existing cookie, so keep this short relative to how quickly you need access revoked. Uses the Go time.Duration format. |
 | cookie.insecure    | false          |          | Set to true to omit the `Secure` attribute from cookies.                                                                                                                          |
 | cookie.sameSite    | Lax            |          | SameSite attribute for cookies. Options: `Strict`, `Lax`, `None`. `Lax` provides CSRF protection while allowing cookies on top-level navigation.                                  |
@@ -43,6 +45,9 @@ fail if either host is not reachable.
 `authorized.allowAllAuthenticatedUsers` must be set. `emails` and `domains` can
 be used together. `allowAllAuthenticatedUsers` cannot be used with either list.
 The middleware will not start if none of them is set.
+
+\*\* Set the inline option or its file option, not both. See
+[Reading secrets from files](#reading-secrets-from-files).
 
 ### Post-login return URLs
 
@@ -193,6 +198,53 @@ http:
       middlewares:
         - oidc-auth
 ```
+
+## Reading secrets from files
+
+Traefik does not treat plugin configuration as secret. The values of
+`oidc.clientSecret` and `cookie.secret` are shown in clear text in:
+
+- the Traefik dashboard and API (for example `/api/http/middlewares` and
+  `/api/rawdata`),
+- the Traefik log at the `DEBUG` level, which prints the dynamic configuration,
+- the place where the configuration is kept, for example the container labels
+  that `docker inspect` shows.
+
+A person who has the cookie secret can make a valid cookie for any email
+address. To keep the secrets out of the configuration, put each one in a file
+and set `oidc.clientSecretFile` and `cookie.secretFile` to the paths. Traefik
+then shows only the paths.
+
+```yaml
+http:
+  middlewares:
+    oidc-auth:
+      plugin:
+        google-oidc-auth-middleware:
+          oidc:
+            clientID: example.apps.googleusercontent.com
+            clientSecretFile: /run/secrets/oidc_client_secret
+          cookie:
+            secretFile: /run/secrets/oidc_cookie_secret
+          authorized:
+            domains:
+              - example.com
+```
+
+The files must be readable by the Traefik process. With Docker Compose you can
+mount them with [secrets](https://docs.docker.com/compose/how-tos/use-secrets/),
+and with Kubernetes with a Secret volume.
+
+- A file option and its inline option cannot be set together. An inline value
+  that is left in the configuration stays visible, so the middleware does not
+  start and the error names the option to remove.
+- White space at the start and the end of the file content is removed, so a
+  file that ends with a newline works.
+- The middleware does not start if a file is missing, cannot be read, or is
+  empty.
+- The files are read when Traefik creates the middleware. A change to a file
+  has no effect on a middleware that is in operation. Restart Traefik after
+  you change a secret.
 
 ## Allowing all authenticated users
 
