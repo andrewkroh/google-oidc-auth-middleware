@@ -59,16 +59,16 @@ type Config struct {
 type CookieConfig struct {
 	Name     string // Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.
 	Path     string // You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.
-	Secret   string // Secret is the HMAC key and helps provide integrity protection for cookies. Mutually exclusive with SecretFile.
+	Secret   string // Secret is the HMAC key and helps provide integrity protection for cookies. Not recommended, because Traefik shows the value in its API, dashboard, and debug log. Use SecretFile. Mutually exclusive with SecretFile.
 	Duration string // Validity period for new cookies. Users are granted access for this length of time regardless of changes to user's account in the OIDC provider.
 	Insecure bool   // Only set this if you are using HTTP.
 	SameSite string // SameSite attribute for cookies. Options: "Strict", "Lax", "None". Defaults to "Lax".
 	Domain   string // Domain attribute for cookies. Use this to share cookies across subdomains (e.g., ".example.com"). Must start with a dot (which Go strips when sending Set-Cookie headers, but the subdomain-sharing behavior is preserved).
 
-	// SecretFile is the path to a file that contains the HMAC key. Use it
-	// instead of Secret to keep the key out of the Traefik configuration, which
-	// Traefik shows in its API, dashboard, and debug log. Mutually exclusive
-	// with Secret.
+	// SecretFile is the path to a file that contains the HMAC key. This is
+	// the recommended option. It keeps the key out of the Traefik
+	// configuration, which Traefik shows in its API, dashboard, and debug log.
+	// Mutually exclusive with Secret.
 	SecretFile string
 
 	duration time.Duration // Parsed Duration value.
@@ -91,12 +91,14 @@ type OIDCConfig struct {
 	// The OAuth Client ID from the provider for OIDC roles.
 	ClientID string
 
-	// The OAuth Client Secret from the provider for OIDC roles. Mutually
-	// exclusive with ClientSecretFile.
+	// The OAuth Client Secret from the provider for OIDC roles. Not
+	// recommended, because Traefik shows the value in its API, dashboard, and
+	// debug log. Use ClientSecretFile. Mutually exclusive with
+	// ClientSecretFile.
 	ClientSecret string
 
 	// ClientSecretFile is the path to a file that contains the OAuth Client
-	// Secret. Use it instead of ClientSecret to keep the secret out of the
+	// Secret. This is the recommended option. It keeps the secret out of the
 	// Traefik configuration, which Traefik shows in its API, dashboard, and
 	// debug log. Mutually exclusive with ClientSecret.
 	ClientSecretFile string
