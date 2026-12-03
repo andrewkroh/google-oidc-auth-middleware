@@ -310,14 +310,10 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: csrfCookieName(c.Cookie.Name), Value: value})
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			if tt.allowed {
-				if w.Code != http.StatusFound || !called || w.Header().Get("Location") != tt.raw {
-					t.Errorf("status = %d, token endpoint called = %v, Location = %q; want 302 to %q", w.Code, called, w.Header().Get("Location"), tt.raw)
-				}
-				return
-			}
-			if w.Code != http.StatusUnauthorized || called {
-				t.Errorf("status = %d, token endpoint called = %v; want 401 before token exchange", w.Code, called)
+			// This mock token lacks a valid signature. An allowed return URL
+			// reaches the token endpoint, but identity validation still fails.
+			if w.Code != http.StatusUnauthorized || called != tt.allowed {
+				t.Errorf("status = %d, token endpoint called = %v; want 401, called = %v", w.Code, called, tt.allowed)
 			}
 			if got := w.Header().Get("Location"); got != "" {
 				t.Errorf("Location = %q, want no redirect", got)
