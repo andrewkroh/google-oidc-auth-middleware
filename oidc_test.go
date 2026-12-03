@@ -753,6 +753,63 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
+func TestAuthnRedirectHandler_NavigationRedirectUsesGET(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read authorization request body: %v", err)
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("authorization request method got %s, want GET", r.Method)
+				}
+				if len(body) != 0 {
+					t.Errorf("authorization request body got %q, want empty", body)
+				}
+			}))
+			defer provider.Close()
+
+			config := &Config{
+				OIDC:   OIDCConfig{ClientID: "test-client-id", CallbackPath: "/oidc/callback"},
+				Cookie: CookieConfig{Name: "oidc_auth", Secret: "test-secret"},
+			}
+			h := &authnRedirectHandler{
+				debug:                 log.New(io.Discard, "", 0),
+				config:                config,
+				signer:                newCookieSigner(config.Cookie.Secret),
+				authorizationEndpoint: provider.URL + "/authorize",
+			}
+			server := httptest.NewServer(h)
+			defer server.Close()
+
+			var body io.Reader
+			if method == http.MethodPost {
+				body = strings.NewReader("request body")
+			}
+			req, err := http.NewRequest(method, server.URL+"/resource", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+			req.Header.Set("X-Forwarded-Proto", "https")
+			req.Header.Set("X-Forwarded-Host", "app.example.com")
+
+			resp, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("authorization response status got %d, want 200", resp.StatusCode)
+			}
+			if resp.Request.URL.Path != "/authorize" {
+				t.Errorf("final request path got %q, want /authorize", resp.Request.URL.Path)
+			}
+		})
+	}
+}
+
 func TestAuthnRedirectHandler_XHRRequests(t *testing.T) {
 	config := &Config{
 		OIDC: OIDCConfig{
@@ -784,7 +841,7 @@ func TestAuthnRedirectHandler_XHRRequests(t *testing.T) {
 		{
 			name:         "navigate mode triggers redirect",
 			secFetchMode: "navigate",
-			wantStatus:   http.StatusTemporaryRedirect,
+			wantStatus:   http.StatusSeeOther,
 			wantRedirect: true,
 		},
 		{
@@ -808,7 +865,7 @@ func TestAuthnRedirectHandler_XHRRequests(t *testing.T) {
 		{
 			name:         "empty header triggers redirect (legacy browser)",
 			secFetchMode: "",
-			wantStatus:   http.StatusTemporaryRedirect,
+			wantStatus:   http.StatusSeeOther,
 			wantRedirect: true,
 		},
 	}

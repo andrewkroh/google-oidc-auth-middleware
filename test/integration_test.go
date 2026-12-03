@@ -54,8 +54,8 @@ func TestUnauthorizedAccess(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Should get a redirect to Google OAuth.
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
@@ -112,8 +112,8 @@ func TestUnauthorizedAccessWithPrompt(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Should get a redirect to Google OAuth.
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
@@ -181,8 +181,8 @@ func TestBadSignatureCookie(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Should still redirect to OAuth (invalid cookie ignored).
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
@@ -221,8 +221,8 @@ func TestExpiredCookieWithLoginHint(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Should get a redirect to Google OAuth (expired cookie should trigger re-auth).
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
@@ -280,8 +280,8 @@ func TestCookieDomainAttribute(t *testing.T) {
 	defer resp.Body.Close()
 
 	// Should get a redirect to Google OAuth.
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	// Verify CSRF cookie Domain attribute.
@@ -339,8 +339,8 @@ func TestRedirectURIWithRedirectHost(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
@@ -393,8 +393,8 @@ func TestMultisubdomainBackwardCompatibility(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusTemporaryRedirect {
-		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 
 	location := resp.Header.Get("Location")
