@@ -20,6 +20,7 @@ client secret. See the [Google developer docs](https://developers.google.com/ide
 | oidc.clientSecret  |                | X        | OAuth client secret                                                                                                                                                               |
 | oidc.callbackPath  | /oidc/callback |          | The path where the OIDC provider will redirect the user after authenticating.                                                                                                     |
 | oidc.redirectHost  |                |          | Optional host override for the OIDC redirect URI. Use this to configure a single, central redirect URI for multiple subdomains (e.g., `auth.example.com`). Requires `cookie.domain` to be set for cookie sharing. |
+| oidc.returnURLOrigins |            |          | Optional exact origins allowed as post-login destinations when using `oidc.redirectHost`, e.g., `["https://app1.example.com", "https://app2.example.com"]`. By default, any host within `cookie.domain` is allowed. No paths, wildcards, or trailing slashes; include the port if nondefault. HTTPS only unless `cookie.insecure` is true. |
 | oidc.prompt        |                |          | A space-delimited, case-sensitive list of prompts to present the user. Possible values are: `none`, `consent`, `select_account`. See [Google's docs](https://developers.google.com/identity/protocols/oauth2/web-server#httprest_1) for more info. |
 | cookie.name        | oidc_auth      |          | Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.                                                                   |
 | cookie.path        | /              |          | You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.                                                                                            |
@@ -37,6 +38,29 @@ client secret. See the [Google developer docs](https://developers.google.com/ide
 `authorized.allowAllAuthenticatedUsers` must be set. `emails` and `domains` can
 be used together. `allowAllAuthenticatedUsers` cannot be used with either list.
 The middleware will not start if none of them is set.
+
+### Post-login return URLs
+
+Without `oidc.redirectHost`, the callback returns to a relative path on its own
+origin. It does not use `X-Forwarded-Host` as a post-login destination. With a
+central callback, the default allows HTTPS return origins at `cookie.domain`
+and any of its subdomains (HTTP only when `cookie.insecure` is true). This lets
+you attach new applications on that domain without updating the middleware.
+The middleware rejects destinations outside that domain and unsafe paths before
+starting login. It checks the signed return URL again at callback time. A
+signed cookie from a flow started before this change can fail this check; the
+user can start login again.
+
+Only use the default if you trust every host within `cookie.domain` to receive
+a post-login redirect. A sibling subdomain does **not** have to run this
+middleware to receive a redirect. For stricter control, set
+`oidc.returnURLOrigins` to the exact origins of the protected sites. When set,
+it replaces the domain-based default; list every intended origin, including the
+callback host if it also serves protected pages. Adding a new site then requires
+updating the list. Traefik must route only the intended hosts to this middleware,
+and its forwarded scheme and host headers must reflect the external request.
+Neither the domain check nor the origin list verifies that a host is a protected
+Traefik router. Also register only intended callback URIs with the OIDC provider.
 
 ## Headers
 
@@ -169,6 +193,9 @@ This feature requires two settings:
 1. **`oidc.redirectHost`**: Set this to a central host that will handle all OIDC callbacks (e.g., `auth.example.com`)
 2. **`cookie.domain`**: Set this to share cookies across all subdomains (e.g., `.example.com`)
 
+Optionally set **`oidc.returnURLOrigins`** to limit users to an exact list of
+return origins rather than any host within `cookie.domain`.
+
 ### Example
 
 ```yaml
@@ -183,6 +210,12 @@ http:
             clientID: example.apps.googleusercontent.com
             clientSecret: fake-secret
             redirectHost: auth.example.com  # Central callback host
+            # Optional: restrict post-login redirects to these exact origins.
+            # Without this list, any host within .example.com is allowed.
+            # returnURLOrigins:
+            #   - https://app1.example.com
+            #   - https://app2.example.com
+            #   - https://app3.example.com
             callbackPath: /oidc/callback
           cookie:
             secret: mySecretKey
