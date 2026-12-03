@@ -177,6 +177,7 @@ func TestNew_SecretFiles(t *testing.T) {
 	newConfig := func() *Config {
 		config := CreateConfig()
 		config.OIDC.ClientID = "test-client-id"
+		config.OIDC.ClientSecret = "inline-client-secret"
 		config.Authorized.Emails = []string{email}
 		return config
 	}
@@ -229,6 +230,7 @@ func TestNew_SecretFiles(t *testing.T) {
 	t.Run("secrets are not written to the config", func(t *testing.T) {
 		config := newConfig()
 		config.Cookie.SecretFile = writeSecretFile(t, "key-from-file")
+		config.OIDC.ClientSecret = ""
 		config.OIDC.ClientSecretFile = writeSecretFile(t, "client-secret-from-file")
 
 		var reached bool
@@ -247,6 +249,7 @@ func TestNew_SecretFiles(t *testing.T) {
 	t.Run("New can be called again with the same config", func(t *testing.T) {
 		config := newConfig()
 		config.Cookie.SecretFile = writeSecretFile(t, "key-from-file")
+		config.OIDC.ClientSecret = ""
 		config.OIDC.ClientSecretFile = writeSecretFile(t, "client-secret-from-file")
 
 		var reached bool
@@ -281,6 +284,14 @@ func TestNew_SecretFiles(t *testing.T) {
 			want:   errConfigMissingCookieSecret,
 		},
 		{
+			name: "no client secret and no client secret file",
+			modify: func(_ *testing.T, c *Config) {
+				c.Cookie.Secret = "inline"
+				c.OIDC.ClientSecret = ""
+			},
+			want: errConfigMissingClientSecret,
+		},
+		{
 			name: "cookie secret together with cookie secret file",
 			modify: func(t *testing.T, c *Config) {
 				c.Cookie.Secret = "inline"
@@ -308,6 +319,7 @@ func TestNew_SecretFiles(t *testing.T) {
 			name: "missing client secret file",
 			modify: func(t *testing.T, c *Config) {
 				c.Cookie.Secret = "inline"
+				c.OIDC.ClientSecret = ""
 				c.OIDC.ClientSecretFile = filepath.Join(t.TempDir(), "absent")
 			},
 			want: os.ErrNotExist,
@@ -323,6 +335,7 @@ func TestNew_SecretFiles(t *testing.T) {
 			name: "empty client secret file",
 			modify: func(t *testing.T, c *Config) {
 				c.Cookie.Secret = "inline"
+				c.OIDC.ClientSecret = ""
 				c.OIDC.ClientSecretFile = writeSecretFile(t, "\n")
 			},
 			want: errConfigEmptySecretFile,

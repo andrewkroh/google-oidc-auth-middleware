@@ -16,6 +16,7 @@ func testReturnURLConfig() *Config {
 	c := CreateConfig()
 	c.Cookie.Secret = "test-secret"
 	c.OIDC.ClientID = "test-client"
+	c.OIDC.ClientSecret = "test-client-secret"
 	c.Authorized.Emails = []string{"user@example.com"}
 	return c
 }

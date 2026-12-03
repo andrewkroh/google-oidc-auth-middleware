@@ -39,6 +39,7 @@ var (
 	errExpiredCookie             = errors.New("cookie is expired")
 	errInvalidCookieSignature    = errors.New("invalid cookie signature")
 	errConfigMissingCookieSecret = errors.New("cookie.secret or cookie.secretFile must be configured")
+	errConfigMissingClientSecret = errors.New("oidc.clientSecret or oidc.clientSecretFile must be configured")
 	errConfigConflictSecretFile  = errors.New("a secret file option is mutually exclusive with its inline secret option")
 	errConfigEmptySecretFile     = errors.New("secret file is empty")
 	errConfigSecretFileTooLarge  = errors.New("secret file is too large")
@@ -160,6 +161,11 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	clientSecret, err := resolveSecret("oidc.clientSecret", config.OIDC.ClientSecret, "oidc.clientSecretFile", config.OIDC.ClientSecretFile)
 	if err != nil {
 		return nil, err
+	}
+	if clientSecret == "" {
+		// Without the client secret, the exchange of the authorization code
+		// fails for each login.
+		return nil, errConfigMissingClientSecret
 	}
 
 	hasEmails, hasDomains := len(config.Authorized.Emails) > 0, len(config.Authorized.Domains) > 0

@@ -310,6 +310,7 @@ func TestCookieAuthzHandler_AllowAllAuthenticatedUsers(t *testing.T) {
 func TestNew_AllowAllAuthenticatedUsers(t *testing.T) {
 	config := CreateConfig()
 	config.OIDC.ClientID = "test-client-id"
+	config.OIDC.ClientSecret = "test-client-secret"
 	config.Cookie.Secret = "test-secret"
 	config.Authorized.AllowAllAuthenticatedUsers = true
 
@@ -613,6 +614,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "valid config without domain",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -627,6 +631,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "valid config with domain starting with dot",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -642,6 +649,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "invalid domain without leading dot",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -659,6 +669,7 @@ func TestConfigValidation(t *testing.T) {
 			name: "redirectHost without cookie.domain",
 			config: &Config{
 				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
 					RedirectHost: "auth.example.com",
 				},
 				Cookie: CookieConfig{
@@ -678,6 +689,7 @@ func TestConfigValidation(t *testing.T) {
 			name: "valid config with both redirectHost and cookie.domain",
 			config: &Config{
 				OIDC: OIDCConfig{
+					ClientSecret:     "test-client-secret",
 					RedirectHost:     "auth.example.com",
 					ReturnURLOrigins: []string{"https://app1.example.com"},
 				},
@@ -696,6 +708,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "allowAllAuthenticatedUsers without allowlists",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -710,6 +725,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "allowAllAuthenticatedUsers with emails",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -726,6 +744,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "allowAllAuthenticatedUsers with domains",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -742,6 +763,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "allowAllAuthenticatedUsers with emails and domains",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -759,6 +783,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "no authorized config",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Secret:   "test-secret",
 					Duration: "24h",
@@ -774,6 +801,9 @@ func TestConfigValidation(t *testing.T) {
 		{
 			name: "allowAllAuthenticatedUsers does not skip cookie.secret validation",
 			config: &Config{
+				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
+				},
 				Cookie: CookieConfig{
 					Duration: "24h",
 					SameSite: "Lax",
@@ -789,6 +819,7 @@ func TestConfigValidation(t *testing.T) {
 			name: "allowAllAuthenticatedUsers does not skip redirectHost validation",
 			config: &Config{
 				OIDC: OIDCConfig{
+					ClientSecret: "test-client-secret",
 					RedirectHost: "auth.example.com",
 				},
 				Cookie: CookieConfig{
@@ -802,6 +833,21 @@ func TestConfigValidation(t *testing.T) {
 			},
 			wantErr:     true,
 			errContains: "cookie.domain is required when using a central redirect URI",
+		},
+		{
+			name: "missing oidc.clientSecret",
+			config: &Config{
+				Cookie: CookieConfig{
+					Secret:   "test-secret",
+					Duration: "24h",
+					SameSite: "Lax",
+				},
+				Authorized: AuthorizedConfig{
+					Emails: []string{"user@example.com"},
+				},
+			},
+			wantErr:     true,
+			errContains: "oidc.clientSecret or oidc.clientSecretFile must be configured",
 		},
 	}
 
