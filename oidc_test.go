@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,72 @@ func TestCookieAuthzHandler_ServeHTTP(t *testing.T) {
 			t.Error("login_hint was not passed to the authN handler")
 		}
 	})
+}
+
+func TestCookieAuthzHandler_IdentityHeaderAliases(t *testing.T) {
+	const email = "john@example.com"
+	const cookieName = "cookie-name"
+	const spoofed = "other@example.com"
+
+	next := &recordingHandler{}
+	h := &cookieAuthzHandler{
+		debug:        log.New(io.Discard, "", 0),
+		cookieName:   cookieName,
+		cookieSigner: newCookieSigner("test123"),
+		allowEmails:  map[string]struct{}{email: {}},
+		next:         next,
+	}
+	v, err := newAuthCookie(h.cookieSigner, time.Now().Add(time.Hour), email, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/resource", nil)
+	r.AddCookie(&http.Cookie{Name: cookieName, Value: v})
+	// Assign map keys directly to include non-canonical spelling and repeated values.
+	r.Header["X-Forwarded-User"] = []string{spoofed, spoofed}
+	r.Header["x-forwarded-user"] = []string{spoofed}
+	// All punctuation below is valid in an HTTP field name.
+	for _, separator := range "!#$%&'*+-.^_`|~" {
+		r.Header["X"+string(separator)+"Forwarded"+string(separator)+"User"] = []string{spoofed}
+	}
+	r.Header["X!Forwarded$User"] = []string{spoofed}
+	r.Header["XForwardedUser"] = []string{spoofed}
+	r.Header["X-Forwarded-Username"] = []string{"keep-name"}
+	r.Header["X-Forwarded-User-Id"] = []string{"keep-id"}
+	r.Header["X-Forwarded-For"] = []string{"keep-for"}
+	r.Header["X_Custom"] = []string{"keep-custom"}
+
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if !next.called {
+		t.Fatal("next handler was not called")
+	}
+	if got := next.req.Header["X-Forwarded-User"]; !reflect.DeepEqual(got, []string{email}) {
+		t.Errorf("X-Forwarded-User = %q, want only %q", got, email)
+	}
+	for _, key := range []string{"x-forwarded-user", "X!Forwarded$User", "XForwardedUser"} {
+		if values, ok := next.req.Header[key]; ok {
+			t.Errorf("identity alias %q survived: %q", key, values)
+		}
+	}
+	for _, separator := range "!#$%&'*+-.^_`|~" {
+		key := "X" + string(separator) + "Forwarded" + string(separator) + "User"
+		if key == "X-Forwarded-User" {
+			continue
+		}
+		if values, ok := next.req.Header[key]; ok {
+			t.Errorf("identity alias %q survived: %q", key, values)
+		}
+	}
+	for key, want := range map[string]string{
+		"X-Forwarded-Username": "keep-name",
+		"X-Forwarded-User-Id":  "keep-id",
+		"X-Forwarded-For":      "keep-for",
+		"X_Custom":             "keep-custom",
+	} {
+		if got := next.req.Header[key]; !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("unrelated header %q = %q, want %q", key, got, want)
+		}
+	}
 }
 
 // recordingHandler records whether it was called and the request it received.
