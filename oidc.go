@@ -234,7 +234,18 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 			config.OIDC.ClientID)
 	}
 
+	// The cookie algorithm is a temporary feature flag that is read
+	// from the environment. See cookieAlgorithmEnvVar.
+	cookieAlg, err := parseCookieAlgorithm(os.Getenv(cookieAlgorithmEnvVar))
+	if err != nil {
+		return nil, err
+	}
+
 	cookieSigner := newCookieSigner(cookieSecret)
+	cookieSigner.algorithm = cookieAlg
+	if cookieAlg == cookieAlgorithmSHA384 {
+		debug.Printf("New cookies are signed with HMAC-SHA-384 (%s=sha384)", cookieAlgorithmEnvVar)
+	}
 
 	authnHandler := &authnRedirectHandler{
 		debug:                 debug,
