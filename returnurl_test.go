@@ -208,6 +208,12 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 		{"https://App.Example.com", false},
 		{"https://app.example.com:443", false},
 		{"https://app.example.com:80", true},
+		{"https://example.com", true},
+		{"https://a.b.example.com", true},
+		{"https://outside.net", false},
+		{"https://notexample.com", false},
+		{"https://example.com.outside.net", false},
+		{"https://com", false},
 	} {
 		t.Run(tt.origin, func(t *testing.T) {
 			c := testReturnURLConfig()
@@ -226,12 +232,41 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 		t.Errorf("New() error = %v, want returnURLOrigins requires redirectHost", err)
 	}
 	c = testReturnURLConfig()
+	c.OIDC.RedirectHost = "auth.example.com"
+	c.Cookie.Domain = ".example.com"
+	c.OIDC.ReturnURLOrigins = []string{"https://app1.example.com", "https://outside.net"}
+	if _, err := New(context.Background(), http.NotFoundHandler(), c, "test"); err == nil ||
+		!strings.Contains(err.Error(), `"https://outside.net"`) || !strings.Contains(err.Error(), `".example.com"`) {
+		t.Errorf("New() error = %v, want error naming the entry and cookie.domain", err)
+	}
+	c = testReturnURLConfig()
 	c.Cookie.Insecure = true
 	c.Cookie.Domain = ".example.com"
 	c.OIDC.RedirectHost = "auth.example.com"
 	c.OIDC.ReturnURLOrigins = []string{"http://app.example.com:8080"}
 	if _, err := New(context.Background(), http.NotFoundHandler(), c, "test"); err != nil {
 		t.Errorf("New() with cookie.insecure and HTTP return origin: %v", err)
+	}
+}
+
+func TestHostInCookieDomain(t *testing.T) {
+	for _, tt := range []struct {
+		host, domain string
+		want         bool
+	}{
+		{"example.com", ".example.com", true},
+		{"app.example.com", ".example.com", true},
+		{"App.Example.COM", ".example.com", true},
+		{"a.b.example.com", ".example.com", true},
+		{"notexample.com", ".example.com", false},
+		{"example.com.outside.net", ".example.com", false},
+		{"outside.net", ".example.com", false},
+		{"com", ".example.com", false},
+		{"app.example.com", "", false},
+	} {
+		if got := hostInCookieDomain(tt.host, tt.domain); got != tt.want {
+			t.Errorf("hostInCookieDomain(%q, %q) = %v, want %v", tt.host, tt.domain, got, tt.want)
+		}
 	}
 }
 

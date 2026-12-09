@@ -194,6 +194,11 @@ Invalid entries:
 - `https://app1.example.com:443`: leave out the default port (443 for
   `https`, 80 for `http`).
 - `http://app1.example.com`: accepted only when `cookie.insecure` is `true`.
+- `https://app1.example.net` (with `cookie.domain` set to `.example.com`): the
+  host must be `cookie.domain` or one of its subdomains. If it is not, the
+  middleware does not start. Without this check, logins from that site would always
+  fail, because the browser does not send the login cookies to a host
+  outside `cookie.domain`.
 
 ### What users see when a destination is rejected
 
