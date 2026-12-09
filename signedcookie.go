@@ -16,69 +16,40 @@ import (
 	"strings"
 )
 
-// cookieAlgorithm is the HMAC algorithm that signs new cookies.
+// Cookie formats:
 //
-// Cookie format by algorithm:
+//	legacy HMAC-SHA-256: <mac>.<payload>
+//	HMAC-SHA-384:        v2-sha384.<mac>.<payload>
 //
-//	cookieAlgorithmSHA256: <mac>.<payload>
-//	cookieAlgorithmSHA384: v2-sha384.<mac>.<payload>
-//
-// The MAC and the payload are unpadded base64url. The SHA-256 format is the
-// legacy format, which has no version marker. The SHA-384 MAC is computed
-// over "v2-sha384.<payload>", so the marker is authenticated together with
-// the payload.
+// The MAC and the payload are unpadded base64url. The legacy format has no
+// version marker. The SHA-384 MAC is computed over "v2-sha384.<payload>", so
+// the marker is authenticated together with the payload.
 //
 // Migration plan to HMAC-SHA-384 (CNSA 2.0):
 //
-//   - v0.x: write SHA-256 by default, and read both formats.
-//     cookieAlgorithmEnvVar selects the write algorithm.
-//   - v1.0: write SHA-384 only, and remove cookieAlgorithmEnvVar. Keep
-//     reading both formats, so that a rolling upgrade from v0.x does not
+//   - v0.5.1: write SHA-256 by default, and read both formats. The
+//     GOOGLE_OIDC_AUTH_COOKIE_ALGORITHM environment variable selected the
+//     write algorithm.
+//   - v1.0: write SHA-384 only, and remove the environment variable. Keep
+//     reading both formats, so that a rolling upgrade from v0.5.1 does not
 //     sign users out.
 //   - v1.2 (planned cutoff): remove the legacy SHA-256 read path in Decode.
 //     Cookies in the legacy format are then rejected, even if they are not
 //     expired.
-type cookieAlgorithm int
-
-const (
-	cookieAlgorithmSHA256 cookieAlgorithm = iota // Zero value. Legacy format.
-	cookieAlgorithmSHA384
-)
 
 // cookieV2SHA384Marker is the first part of a cookie in the SHA-384 format.
 // It is part of a stored format: do not change it.
 const cookieV2SHA384Marker = "v2-sha384"
-
-// cookieAlgorithmEnvVar is the name of the environment variable that selects
-// the algorithm for new cookies. The values are "sha256" (the default) and
-// "sha384". It is a temporary, undocumented feature flag: it is not a
-// configuration option because it is removed in v1.0, when SHA-384 becomes
-// the only write algorithm.
-const cookieAlgorithmEnvVar = "GOOGLE_OIDC_AUTH_COOKIE_ALGORITHM"
-
-// parseCookieAlgorithm returns the algorithm for the value of
-// cookieAlgorithmEnvVar. An empty value selects the default, SHA-256.
-func parseCookieAlgorithm(value string) (cookieAlgorithm, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", "sha256":
-		return cookieAlgorithmSHA256, nil
-	case "sha384":
-		return cookieAlgorithmSHA384, nil
-	default:
-		return cookieAlgorithmSHA256, fmt.Errorf("invalid %s value %q: must be sha256 or sha384", cookieAlgorithmEnvVar, value)
-	}
-}
 
 type base64er interface {
 	Base64() string
 }
 
 // cookieSigner encodes and decodes cookies with integrity protection.
-// Decode accepts all supported formats. The algorithm field selects only
-// the format that Encode writes.
+// Encode writes the HMAC-SHA-384 format. Decode accepts all supported
+// formats.
 type cookieSigner struct {
-	key       []byte
-	algorithm cookieAlgorithm
+	key []byte
 }
 
 func newCookieSigner(key string) *cookieSigner {
@@ -90,15 +61,8 @@ func (s *cookieSigner) Encode(cookie base64er) (string, error) {
 	// generic interface{} value breaks the ability to encode. Even
 	// json.Marshal fails in a strange way by returning '{}'.
 	v := cookie.Base64()
-
-	switch s.algorithm {
-	case cookieAlgorithmSHA384:
-		sig := base64.RawURLEncoding.EncodeToString(s.macSHA384(v))
-		return cookieV2SHA384Marker + "." + sig + "." + v, nil
-	default:
-		sig := base64.RawURLEncoding.EncodeToString(s.macSHA256(v))
-		return sig + "." + v, nil
-	}
+	sig := base64.RawURLEncoding.EncodeToString(s.macSHA384(v))
+	return cookieV2SHA384Marker + "." + sig + "." + v, nil
 }
 
 func (s *cookieSigner) Decode(data string, value any) error {

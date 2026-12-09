@@ -7,6 +7,7 @@ package test
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -204,6 +205,23 @@ func TestValidCookie(t *testing.T) {
 	resp, err := makeRequestWithCookie(t, cookieSecret, time.Now().Add(1*time.Hour))
 	if err != nil {
 		t.Fatalf("makeRequestWithCookie failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
+
+// TestValidLegacyCookie tests that a cookie in the legacy HMAC-SHA-256
+// format, which v0.5.1 and earlier write, is still accepted. A rolling
+// upgrade from v0.5.1 depends on it.
+func TestValidLegacyCookie(t *testing.T) {
+	t.Parallel()
+
+	resp, err := makeRequestWithCookieFormat(t, protectedURL, cookieSecret, time.Now().Add(1*time.Hour), true)
+	if err != nil {
+		t.Fatalf("makeRequestWithCookieFormat failed: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -463,6 +481,14 @@ func makeRequestWithCookie(t *testing.T, secret string, expirationTime time.Time
 
 func makeRequestWithCookieTo(t *testing.T, targetURL, secret string, expirationTime time.Time) (*http.Response, error) {
 	t.Helper()
+	return makeRequestWithCookieFormat(t, targetURL, secret, expirationTime, false)
+}
+
+// makeRequestWithCookieFormat sends a request with an auth cookie in the
+// HMAC-SHA-384 format that the middleware writes, or in the legacy
+// HMAC-SHA-256 format when legacy is true.
+func makeRequestWithCookieFormat(t *testing.T, targetURL, secret string, expirationTime time.Time, legacy bool) (*http.Response, error) {
+	t.Helper()
 
 	// Create HTTP client with cookie jar.
 	jar, err := cookiejar.New(nil)
@@ -497,13 +523,17 @@ func makeRequestWithCookieTo(t *testing.T, targetURL, secret string, expirationT
 	// Base64 encode the JSON.
 	cookieB64 := base64.RawURLEncoding.EncodeToString(cookieJSON)
 
-	// Create HMAC signature using the same algorithm as cookieSigner.
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(cookieB64))
-	signature := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-
-	// Combine signature and cookie data.
-	forgedCookie := signature + "." + cookieB64
+	// Sign the cookie in the same formats as cookieSigner.
+	var forgedCookie string
+	if legacy {
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(cookieB64))
+		forgedCookie = base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) + "." + cookieB64
+	} else {
+		mac := hmac.New(sha512.New384, []byte(secret))
+		mac.Write([]byte("v2-sha384." + cookieB64))
+		forgedCookie = "v2-sha384." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) + "." + cookieB64
+	}
 
 	// Create request to protected URL.
 	req, err := http.NewRequest("GET", targetURL, nil)
