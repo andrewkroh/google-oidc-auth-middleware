@@ -216,7 +216,7 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		return nil, errors.New("oidc.returnURLOrigins requires oidc.redirectHost; without a central callback, return URLs use relative paths")
 	}
 	for _, origin := range config.OIDC.ReturnURLOrigins {
-		if err := validateConfiguredReturnOrigin(origin, config.Cookie.Insecure); err != nil {
+		if err := validateConfiguredReturnOrigin(origin, config.Cookie.Insecure, config.Cookie.Domain); err != nil {
 			return nil, fmt.Errorf("invalid oidc.returnURLOrigins entry %q: %w", origin, err)
 		}
 	}
@@ -902,10 +902,11 @@ func validateReturnOrigin(origin string, insecure bool) error {
 }
 
 // validateConfiguredReturnOrigin applies validateReturnOrigin and also rejects
-// entries that a browser never sends. The list is matched as exact text, and a
-// browser sends a lowercase host without the default port, so such an entry
-// would reject every login from that site.
-func validateConfiguredReturnOrigin(origin string, insecure bool) error {
+// entries that can never complete a login. The list is matched as exact text,
+// and a browser sends a lowercase host without the default port, so such an
+// entry would reject every login from that site. A host outside cookieDomain
+// never receives the CSRF and auth cookies, so its logins fail at the callback.
+func validateConfiguredReturnOrigin(origin string, insecure bool, cookieDomain string) error {
 	if err := validateReturnOrigin(origin, insecure); err != nil {
 		return err
 	}
@@ -916,7 +917,20 @@ func validateConfiguredReturnOrigin(origin string, insecure bool) error {
 	if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
 		return errors.New("must omit the default port")
 	}
+	if !hostInCookieDomain(u.Hostname(), cookieDomain) {
+		return fmt.Errorf("host must be within cookie.domain %q", cookieDomain)
+	}
 	return nil
+}
+
+// hostInCookieDomain reports whether a browser sends a cookie with the given
+// Domain attribute to host. A cookie with Domain=.example.com is sent to
+// example.com and its subdomains. A dot boundary prevents lookalike suffixes
+// such as notexample.com from matching.
+func hostInCookieDomain(host, cookieDomain string) bool {
+	domain := strings.TrimPrefix(cookieDomain, ".")
+	return domain != "" && (strings.EqualFold(host, domain) ||
+		(len(host) > len(domain) && strings.EqualFold(host[len(host)-len(domain)-1:], "."+domain)))
 }
 
 // safeReturnPath requires a path-only URL that a browser cannot read as a
@@ -944,13 +958,8 @@ func allowedReturnOrigin(origin string, config *Config) bool {
 		}
 		return false
 	}
-	// A cookie with Domain=.example.com is sent to example.com and its
-	// subdomains. A dot boundary prevents lookalike suffixes from matching.
 	u, _ := url.Parse(origin)
-	domain := strings.TrimPrefix(config.Cookie.Domain, ".")
-	host := u.Hostname()
-	return domain != "" && (strings.EqualFold(host, domain) ||
-		(len(host) > len(domain) && strings.EqualFold(host[len(host)-len(domain)-1:], "."+domain)))
+	return hostInCookieDomain(u.Hostname(), config.Cookie.Domain)
 }
 
 func validateReturnURL(raw string, config *Config) error {
