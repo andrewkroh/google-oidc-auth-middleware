@@ -63,7 +63,7 @@ Reports about this middleware's code are in scope. Examples:
   or using one kind of signed cookie as another.
 - **Redirects:** sending a user after login to a site that the configuration
   does not allow.
-- **Secrets:** the middleware accepting a `cookie.secret` that is too short to
+- **Secrets:** the middleware accepting a cookie secret that is too short to
   protect the cookies.
 - **Denial of service:** one request, or a few, that crashes Traefik, uses
   memory without limit, or blocks other users from logging in.
@@ -86,7 +86,7 @@ the middleware's control:
   Workspace admin who adds users to an authorized domain.
 - **Configuration:** authorized lists that are set up wrong, or
   `authorized.allowAllAuthenticatedUsers` used with an *External* OAuth client.
-- **Secrets:** a `cookie.secret` that someone else has seen or that you also
+- **Secrets:** a cookie secret that someone else has seen or that you also
   use somewhere else.
 - **No TLS:** traffic that someone can read or change because
   `cookie.insecure` is `true` and the site does not use HTTPS.

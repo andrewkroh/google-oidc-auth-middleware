@@ -27,9 +27,9 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ..:/plugins-local/src/github.com/andrewkroh/google-oidc-auth-middleware:ro
-    # The google-auth and google-auth-multisubdomain middlewares read their
-    # secrets from these files, so that the secrets do not appear in the
-    # container labels, the Traefik API, or the debug log.
+    # The middlewares read their secrets from these files, so that the
+    # secrets do not appear in the container labels, the Traefik API, or the
+    # debug log.
     secrets:
       - oidc_client_secret
       - cookie_secret
@@ -72,13 +72,8 @@ services:
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.prompt=select_account"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.callbackPath=/protected-prompt/oidc/callback"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.clientID=${GOOGLE_CLIENT_ID}"
-      # This middleware keeps the inline secret options, to test that they
-      # continue to work. Inline values are visible in the labels, the Traefik
-      # API, and the debug log, so they must not be the secrets that the other
-      # middlewares read from files. The defaults are test values. A real Google
-      # login on this route needs INLINE_GOOGLE_CLIENT_SECRET.
-      - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.clientSecret=${INLINE_GOOGLE_CLIENT_SECRET:-inline-only-client-value}"
-      - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.cookie.secret=${INLINE_COOKIE_SECRET:-inline-only-hmac-key}"
+      - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.oidc.clientSecretFile=/run/secrets/oidc_client_secret"
+      - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.cookie.secretFile=/run/secrets/cookie_secret"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.cookie.path=/protected-prompt"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.authorized.emails[0]=${TEST_EMAIL}"
       - "traefik.http.middlewares.google-auth-prompt.plugin.google-oidc-auth-middleware.authorized.domains[0]=${TEST_DOMAIN}"

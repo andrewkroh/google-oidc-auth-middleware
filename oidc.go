@@ -38,9 +38,9 @@ const (
 var (
 	errExpiredCookie             = errors.New("cookie is expired")
 	errInvalidCookieSignature    = errors.New("invalid cookie signature")
-	errConfigMissingCookieSecret = errors.New("cookie.secret or cookie.secretFile must be configured")
-	errConfigMissingClientSecret = errors.New("oidc.clientSecret or oidc.clientSecretFile must be configured")
-	errConfigConflictSecretFile  = errors.New("a secret file option is mutually exclusive with its inline secret option")
+	errConfigMissingCookieSecret = errors.New("cookie.secretFile must be configured")
+	errConfigMissingClientSecret = errors.New("oidc.clientSecretFile must be configured")
+	errConfigRemovedSecret       = errors.New("inline secret options were removed in v1.0")
 	errConfigEmptySecretFile     = errors.New("secret file is empty")
 	errConfigSecretFileTooLarge  = errors.New("secret file is too large")
 	errConfigMissingAuthorized   = errors.New("authorized.emails, authorized.domains, or authorized.allowAllAuthenticatedUsers must be configured")
@@ -60,16 +60,15 @@ type Config struct {
 type CookieConfig struct {
 	Name     string // Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.
 	Path     string // You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.
-	Secret   string // Secret is the HMAC key and helps provide integrity protection for cookies. Not recommended, because Traefik shows the value in its API, dashboard, and debug log. Use SecretFile. Mutually exclusive with SecretFile.
+	Secret   string // Removed in v1.0. Kept only so that New can reject a configuration that still sets it. Use SecretFile.
 	Duration string // Validity period for new cookies. Users are granted access for this length of time regardless of changes to user's account in the OIDC provider.
 	Insecure bool   // Only set this if you are using HTTP.
 	SameSite string // SameSite attribute for cookies. Options: "Strict", "Lax", "None". Defaults to "Lax".
 	Domain   string // Domain attribute for cookies. Use this to share cookies across subdomains (e.g., ".example.com"). Must start with a dot (which Go strips when sending Set-Cookie headers, but the subdomain-sharing behavior is preserved).
 
-	// SecretFile is the path to a file that contains the HMAC key. This is
-	// the recommended option. It keeps the key out of the Traefik
-	// configuration, which Traefik shows in its API, dashboard, and debug log.
-	// Mutually exclusive with Secret.
+	// SecretFile is the path to a file that contains the HMAC key. It keeps
+	// the key out of the Traefik configuration, which Traefik shows in its
+	// API, dashboard, and debug log.
 	SecretFile string
 
 	duration time.Duration // Parsed Duration value.
@@ -92,16 +91,13 @@ type OIDCConfig struct {
 	// The OAuth Client ID from the provider for OIDC roles.
 	ClientID string
 
-	// The OAuth Client Secret from the provider for OIDC roles. Not
-	// recommended, because Traefik shows the value in its API, dashboard, and
-	// debug log. Use ClientSecretFile. Mutually exclusive with
-	// ClientSecretFile.
+	// ClientSecret was removed in v1.0. It is kept only so that New can
+	// reject a configuration that still sets it. Use ClientSecretFile.
 	ClientSecret string
 
 	// ClientSecretFile is the path to a file that contains the OAuth Client
-	// Secret. This is the recommended option. It keeps the secret out of the
-	// Traefik configuration, which Traefik shows in its API, dashboard, and
-	// debug log. Mutually exclusive with ClientSecret.
+	// Secret. It keeps the secret out of the Traefik configuration, which
+	// Traefik shows in its API, dashboard, and debug log.
 	ClientSecretFile string
 
 	// The path where the OIDC provider will redirect user after authenticating.
@@ -151,21 +147,27 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	// Secrets read from files are kept in local variables. They are not written
 	// back to config, because Traefik can pass the same config value to New
 	// more than once.
-	cookieSecret, err := resolveSecret("cookie.secret", config.Cookie.Secret, "cookie.secretFile", config.Cookie.SecretFile)
-	if err != nil {
+	if err := checkRemovedSecretOption("cookie.secret", config.Cookie.Secret, "cookie.secretFile"); err != nil {
 		return nil, err
 	}
-	if cookieSecret == "" {
+	if err := checkRemovedSecretOption("oidc.clientSecret", config.OIDC.ClientSecret, "oidc.clientSecretFile"); err != nil {
+		return nil, err
+	}
+	if config.Cookie.SecretFile == "" {
 		return nil, errConfigMissingCookieSecret
 	}
-	clientSecret, err := resolveSecret("oidc.clientSecret", config.OIDC.ClientSecret, "oidc.clientSecretFile", config.OIDC.ClientSecretFile)
+	cookieSecret, err := readSecretFile("cookie.secretFile", config.Cookie.SecretFile)
 	if err != nil {
 		return nil, err
 	}
-	if clientSecret == "" {
+	if config.OIDC.ClientSecretFile == "" {
 		// Without the client secret, the exchange of the authorization code
 		// fails for each login.
 		return nil, errConfigMissingClientSecret
+	}
+	clientSecret, err := readSecretFile("oidc.clientSecretFile", config.OIDC.ClientSecretFile)
+	if err != nil {
+		return nil, err
 	}
 
 	hasEmails, hasDomains := len(config.Authorized.Emails) > 0, len(config.Authorized.Domains) > 0
@@ -285,27 +287,28 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	}), nil
 }
 
-// resolveSecret returns the secret from the inline option or, when the file
-// option is set, from that file. The two options are mutually exclusive: an
-// inline value that is left in place stays visible in the Traefik
-// configuration, which is what the file option exists to prevent.
+// checkRemovedSecretOption returns an error that tells the user how to
+// upgrade when a configuration still sets a removed inline secret option.
+// The error does not contain the secret value.
+func checkRemovedSecretOption(option, value, fileOption string) error {
+	if value == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: remove %s, put the secret in a file, and set %s to its path "+
+		"(Traefik shows inline secrets in its API, dashboard, and debug log)",
+		errConfigRemovedSecret, option, fileOption)
+}
+
+// readSecretFile returns the content of the secret file at path.
 //
 // White space around the file content is removed, because secret files
 // usually end with a newline. A file that is missing, unreadable, empty, or
 // larger than maxSecretFileSize is an error. The returned errors never
 // contain a secret value.
-func resolveSecret(inlineOption, inline, fileOption, path string) (string, error) {
-	if path == "" {
-		return inline, nil
-	}
-	if inline != "" {
-		return "", fmt.Errorf("%w: %s was set together with %s; remove %s",
-			errConfigConflictSecretFile, fileOption, inlineOption, inlineOption)
-	}
-
+func readSecretFile(option, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", fileOption, err)
+		return "", fmt.Errorf("failed to read %s: %w", option, err)
 	}
 	defer f.Close()
 
@@ -313,16 +316,16 @@ func resolveSecret(inlineOption, inline, fileOption, path string) (string, error
 	// /dev/zero, from using all the memory.
 	content, err := io.ReadAll(io.LimitReader(f, maxSecretFileSize+1))
 	if err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", fileOption, err)
+		return "", fmt.Errorf("failed to read %s: %w", option, err)
 	}
 	if len(content) > maxSecretFileSize {
 		return "", fmt.Errorf("%w: %s=%s is larger than %d bytes",
-			errConfigSecretFileTooLarge, fileOption, path, maxSecretFileSize)
+			errConfigSecretFileTooLarge, option, path, maxSecretFileSize)
 	}
 
 	secret := strings.TrimSpace(string(content))
 	if secret == "" {
-		return "", fmt.Errorf("%w: %s=%s", errConfigEmptySecretFile, fileOption, path)
+		return "", fmt.Errorf("%w: %s=%s", errConfigEmptySecretFile, option, path)
 	}
 	return secret, nil
 }

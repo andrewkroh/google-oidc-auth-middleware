@@ -30,10 +30,6 @@ const (
 var (
 	cookieSecret = getEnvOrDefault("COOKIE_SECRET", "test-hmac-secret")
 	clientSecret = getEnvOrDefault("GOOGLE_CLIENT_SECRET", "your-client-secret")
-
-	// The google-auth-prompt middleware uses the inline secret options with
-	// its own values, because inline values are visible in the Traefik API.
-	inlineCookieSecret = getEnvOrDefault("INLINE_COOKIE_SECRET", "inline-only-hmac-key")
 )
 
 func TestMain(m *testing.M) {
@@ -216,38 +212,19 @@ func TestValidCookie(t *testing.T) {
 	}
 }
 
-// TestValidCookieInlineSecret tests that a middleware with the inline
-// cookie.secret option continues to work, and that it does not share its key
-// with the middlewares that read the key from a file.
-func TestValidCookieInlineSecret(t *testing.T) {
+// TestValidCookiePromptRoute tests that the google-auth-prompt middleware,
+// which has its own cookie path, also reads the cookie secret from the file.
+func TestValidCookiePromptRoute(t *testing.T) {
 	t.Parallel()
 
-	if strings.Contains(inlineCookieSecret, cookieSecret) {
-		t.Fatal("INLINE_COOKIE_SECRET must not contain COOKIE_SECRET")
+	resp, err := makeRequestWithCookieTo(t, protectedPromptURL, cookieSecret, time.Now().Add(1*time.Hour))
+	if err != nil {
+		t.Fatalf("makeRequestWithCookieTo failed: %v", err)
 	}
+	defer resp.Body.Close()
 
-	tests := []struct {
-		name   string
-		url    string
-		secret string
-		want   int
-	}{
-		{"inline key on the inline route", protectedPromptURL, inlineCookieSecret, http.StatusOK},
-		{"file key on the inline route", protectedPromptURL, cookieSecret, http.StatusSeeOther},
-		{"inline key on the file route", protectedURL, inlineCookieSecret, http.StatusSeeOther},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, err := makeRequestWithCookieTo(t, tc.url, tc.secret, time.Now().Add(1*time.Hour))
-			if err != nil {
-				t.Fatalf("makeRequestWithCookieTo failed: %v", err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != tc.want {
-				t.Errorf("StatusCode got %d, want %d", resp.StatusCode, tc.want)
-			}
-		})
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("StatusCode got %d, want %d", resp.StatusCode, http.StatusOK)
 	}
 }
 
@@ -547,10 +524,9 @@ func makeRequestWithCookieTo(t *testing.T, targetURL, secret string, expirationT
 }
 
 // TestSecretsNotInTraefikAPI verifies that the Traefik API, which also feeds
-// the dashboard, does not show the secrets of the middlewares that read them
-// from files. TestValidCookie proves that the cookie secret from the file is
-// the one in use. The google-auth-prompt middleware keeps the inline options
-// with its own values, to test that existing configurations continue to work.
+// the dashboard, does not show the secrets that the middlewares read from
+// files. TestValidCookie proves that the cookie secret from the file is the
+// one in use.
 func TestSecretsNotInTraefikAPI(t *testing.T) {
 	t.Parallel()
 
@@ -573,19 +549,17 @@ func TestSecretsNotInTraefikAPI(t *testing.T) {
 		t.Fatalf("decoding the middlewares failed: %v", err)
 	}
 
-	// Value true means that the middleware reads its secrets from files.
 	want := map[string]bool{
 		"google-auth@docker":                true,
 		"google-auth-multisubdomain@docker": true,
-		"google-auth-prompt@docker":         false,
+		"google-auth-prompt@docker":         true,
 	}
 	for _, m := range middlewares {
 		raw, ok := m.Plugin["google-oidc-auth-middleware"]
 		if !ok {
 			continue
 		}
-		usesFiles, ok := want[m.Name]
-		if !ok {
+		if !want[m.Name] {
 			t.Errorf("unexpected middleware %s", m.Name)
 			continue
 		}
@@ -605,12 +579,6 @@ func TestSecretsNotInTraefikAPI(t *testing.T) {
 		_, hasClientSecret := config.OIDC["clientSecret"]
 		_, hasCookieSecret := config.Cookie["secret"]
 
-		if !usesFiles {
-			if !hasClientSecret || !hasCookieSecret {
-				t.Errorf("middleware %s: want the inline secret options", m.Name)
-			}
-			continue
-		}
 		if v, _ := config.OIDC["clientSecretFile"].(string); v == "" {
 			t.Errorf("middleware %s: oidc.clientSecretFile is not set", m.Name)
 		}
@@ -629,8 +597,7 @@ func TestSecretsNotInTraefikAPI(t *testing.T) {
 	}
 
 	// The secrets that the middlewares read from files must not appear in
-	// any part of the configuration, including the middleware that uses the
-	// inline options.
+	// any part of the configuration.
 	rawResp, err := http.Get(traefikAPIURL + "/rawdata")
 	if err != nil {
 		t.Fatalf("http.Get failed: %v", err)

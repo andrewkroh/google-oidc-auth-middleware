@@ -41,9 +41,8 @@ func TestCallbackRejectsUnverifiedIDToken(t *testing.T) {
 
 	config := CreateConfig()
 	config.OIDC.ClientID = "client-id"
-	config.Cookie.Secret = "test-secret"
 	config.Cookie.duration = time.Hour
-	signer := newCookieSigner(config.Cookie.Secret)
+	signer := newCookieSigner(testCookieSecret)
 	h := &oidcCallbackHandler{
 		debug: log.New(io.Discard, "", 0), config: config,
 		tokenEndpoint: server.URL, signer: signer,
@@ -113,9 +112,8 @@ func TestCallbackValidatesGoogleIDToken(t *testing.T) {
 	defer server.Close()
 	config := CreateConfig()
 	config.OIDC.ClientID = "client-id"
-	config.Cookie.Secret = "test-secret"
 	config.Cookie.duration = time.Hour
-	signer := newCookieSigner(config.Cookie.Secret)
+	signer := newCookieSigner(testCookieSecret)
 	handler := &oidcCallbackHandler{
 		debug: log.New(io.Discard, "", 0), config: config,
 		tokenEndpoint: server.URL + "/token", jwksEndpoint: server.URL + "/keys", signer: signer,
@@ -227,8 +225,7 @@ func TestCallbackTokenEndpointTimeout(t *testing.T) {
 	defer func() { close(release); server.Close() }()
 	config := CreateConfig()
 	config.OIDC.ClientID = "client-id"
-	config.Cookie.Secret = "test-secret"
-	signer := newCookieSigner(config.Cookie.Secret)
+	signer := newCookieSigner(testCookieSecret)
 	h := &oidcCallbackHandler{
 		debug: log.New(io.Discard, "", 0), config: config,
 		tokenEndpoint: server.URL, signer: signer,
