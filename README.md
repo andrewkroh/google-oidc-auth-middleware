@@ -31,7 +31,7 @@ fail if either host is not reachable.
 | cookie.name        | oidc_auth      |          | Name of the cookie. It can be customized to avoid collisions when running multiple instances of the middleware.                                                                   |
 | cookie.path        | /              |          | You can use this to limit the scope of the cookie to a specific path. Defaults to '/'.                                                                                            |
 | cookie.secret      |                | \*\*     | The HMAC key for cookie signing, which gives integrity protection to cookies. **Not recommended.** Traefik shows this value in clear text in its dashboard, API, and debug log. Use `cookie.secretFile`. |
-| cookie.secretFile  |                | \*\*     | **Recommended.** Path to a file that contains the HMAC key for cookie signing, which gives integrity protection to cookies. See [Reading secrets from files](#reading-secrets-from-files). |
+| cookie.secretFile  |                | \*\*     | **Recommended.** Path to a file that contains the HMAC key for cookie signing, which gives integrity protection to cookies. Use a random key of at least 48 bytes. See [Making a strong cookie secret](#making-a-strong-cookie-secret). |
 | cookie.duration    | 24h            |          | Validity period for new cookies. Users are granted access for this length of time regardless of changes to user's account in the OIDC provider. Removing a user in Google does not invalidate an existing cookie, so keep this short relative to how quickly you need access revoked. Uses the Go time.Duration format. |
 | cookie.insecure    | false          |          | Set to true to omit the `Secure` attribute from cookies.                                                                                                                          |
 | cookie.sameSite    | Lax            |          | SameSite attribute for cookies. Options: `Strict`, `Lax`, `None`. `Lax` provides CSRF protection while allowing cookies on top-level navigation.                                  |
@@ -250,6 +250,31 @@ Compose mounts each secret at `/run/secrets/<name>`, which are the paths in the
 - The files are read when Traefik creates the middleware. A change to a file
   has no effect on a middleware that is in operation. Restart Traefik after
   you change a secret.
+
+### Making a strong cookie secret
+
+The cookie secret is the key that signs every login cookie. A person who
+guesses it can make a cookie for any email address and get in without logging
+in. A short or easy-to-guess secret, such as a word or a password, can be found
+by trying many values offline, because one cookie is enough to check each
+guess.
+
+Make the secret from random data, not from a password that a person chose.
+This command generates 48 random bytes and writes them to the file that the
+[Docker Compose example](#reading-secrets-from-files) uses. Only the owner can
+read the file:
+
+```sh
+(umask 077 && openssl rand -base64 48 > ./secrets/oidc_cookie_secret)
+```
+
+This follows the key guidance in
+[NIST SP 800-224](https://csrc.nist.gov/pubs/sp/800/224/ipd),
+[RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3), and the NSA's
+[CNSA 2.0](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF).
+
+When you change the secret, all cookies that were signed with the old secret
+stop working, and every user must log in again.
 
 ## Allowing all authenticated users
 
