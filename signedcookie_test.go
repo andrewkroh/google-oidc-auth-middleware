@@ -9,12 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,33 +43,30 @@ const (
 )
 
 func TestSignedCookieEncodeFormat(t *testing.T) {
-	value := &myType{User: "john"}
-	tests := []struct {
-		algorithm cookieAlgorithm
-		want      string
-	}{
-		{cookieAlgorithmSHA256, goldenSHA256Cookie},
-		{cookieAlgorithmSHA384, goldenSHA384Cookie},
-	}
-	for _, tt := range tests {
-		s := &cookieSigner{key: []byte("hello"), algorithm: tt.algorithm}
-		got, err := s.Encode(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != tt.want {
-			t.Errorf("algorithm %d: Encode() = %q, want %q", tt.algorithm, got, tt.want)
-		}
-	}
-
-	// The default signer writes the legacy format.
-	got, err := newCookieSigner("hello").Encode(value)
+	got, err := newCookieSigner("hello").Encode(&myType{User: "john"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != goldenSHA256Cookie {
-		t.Errorf("default signer: Encode() = %q, want %q", got, goldenSHA256Cookie)
+	if got != goldenSHA384Cookie {
+		t.Errorf("Encode() = %q, want %q", got, goldenSHA384Cookie)
 	}
+
+	// toLegacyCookie must produce the cookie that v0.x writes.
+	if got := toLegacyCookie(t, newCookieSigner("hello"), got); got != goldenSHA256Cookie {
+		t.Errorf("toLegacyCookie() = %q, want %q", got, goldenSHA256Cookie)
+	}
+}
+
+// toLegacyCookie signs the payload of a v2-sha384 cookie again in the legacy
+// HMAC-SHA-256 format, which v0.x versions write by default. The middleware
+// no longer writes that format, but it still reads it.
+func toLegacyCookie(t *testing.T, s *cookieSigner, v2 string) string {
+	t.Helper()
+	parts := strings.Split(v2, ".")
+	if len(parts) != 3 || parts[0] != cookieV2SHA384Marker {
+		t.Fatalf("cookie %q is not in the v2-sha384 format", v2)
+	}
+	return base64.RawURLEncoding.EncodeToString(s.macSHA256(parts[2])) + "." + parts[2]
 }
 
 func TestSignedCookie(t *testing.T) {
@@ -120,45 +115,43 @@ func TestSignedCookie(t *testing.T) {
 		{name: "empty", data: "", wantErr: errMalformed},
 	}
 
-	// Readers accept both formats regardless of the write algorithm.
-	for _, alg := range []cookieAlgorithm{cookieAlgorithmSHA256, cookieAlgorithmSHA384} {
-		s := &cookieSigner{key: []byte("hello"), algorithm: alg}
-		for _, tt := range tests {
-			t.Run(fmt.Sprintf("writer=%d/%s", alg, tt.name), func(t *testing.T) {
-				var got *myType
-				err := s.Decode(tt.data, &got)
+	// The reader accepts both formats.
+	s := newCookieSigner("hello")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *myType
+			err := s.Decode(tt.data, &got)
 
-				switch {
-				case tt.wantErr == nil:
-					if err != nil {
-						t.Fatalf("algorithm %d: %v", alg, err)
-					}
-					if !reflect.DeepEqual(value, got) {
-						t.Errorf("algorithm %d: want=%+v got=%+v", alg, value, got)
-					}
-				case tt.wantErr == errMalformed:
-					if err == nil {
-						t.Fatalf("algorithm %d: want an error", alg)
-					}
-				default:
-					if !errors.Is(err, tt.wantErr) {
-						t.Fatalf("algorithm %d: want=%v got=%v", alg, tt.wantErr, err)
-					}
+			switch {
+			case tt.wantErr == nil:
+				if err != nil {
+					t.Fatal(err)
 				}
-			})
-		}
+				if !reflect.DeepEqual(value, got) {
+					t.Errorf("want=%+v got=%+v", value, got)
+				}
+			case tt.wantErr == errMalformed:
+				if err == nil {
+					t.Fatal("want an error")
+				}
+			default:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("want=%v got=%v", tt.wantErr, err)
+				}
+			}
+		})
 	}
 
 	// A cookie signed with a different key is rejected in both formats.
-	for _, alg := range []cookieAlgorithm{cookieAlgorithmSHA256, cookieAlgorithmSHA384} {
-		other := &cookieSigner{key: []byte("goodbye"), algorithm: alg}
-		data, err := other.Encode(value)
-		if err != nil {
-			t.Fatal(err)
-		}
+	other := newCookieSigner("goodbye")
+	v2, err := other.Encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{v2, toLegacyCookie(t, other, v2)} {
 		var got *myType
-		if err := newCookieSigner("hello").Decode(data, &got); !errors.Is(err, errInvalidCookieSignature) {
-			t.Errorf("algorithm %d: different key: want=%v got=%v", alg, errInvalidCookieSignature, err)
+		if err := s.Decode(data, &got); !errors.Is(err, errInvalidCookieSignature) {
+			t.Errorf("different key, cookie %q: want=%v got=%v", data, errInvalidCookieSignature, err)
 		}
 	}
 }
@@ -166,143 +159,88 @@ func TestSignedCookie(t *testing.T) {
 // errMalformed marks test cases that only need Decode to return an error.
 var errMalformed = errors.New("any error")
 
-func TestParseCookieAlgorithm(t *testing.T) {
-	tests := []struct {
-		value   string
-		want    cookieAlgorithm
-		wantErr bool
-	}{
-		{value: "", want: cookieAlgorithmSHA256},
-		{value: "sha256", want: cookieAlgorithmSHA256},
-		{value: "sha384", want: cookieAlgorithmSHA384},
-		{value: " SHA384 ", want: cookieAlgorithmSHA384},
-		{value: "sha512", wantErr: true},
-		{value: "hmac-sha384", wantErr: true},
-		{value: "sha-384", wantErr: true},
-	}
-	for _, tt := range tests {
-		got, err := parseCookieAlgorithm(tt.value)
-		if (err != nil) != tt.wantErr {
-			t.Errorf("parseCookieAlgorithm(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
-			continue
-		}
-		if !tt.wantErr && got != tt.want {
-			t.Errorf("parseCookieAlgorithm(%q) = %d, want %d", tt.value, got, tt.want)
-		}
-	}
-}
-
-// TestNew_CookieAlgorithmEnv checks that New reads the feature flag
-// from the environment, and that the middleware writes CSRF cookies in the
-// selected format and reads auth cookies in both formats.
-func TestNew_CookieAlgorithmEnv(t *testing.T) {
-	tests := []struct {
-		env        string
-		wantPrefix string
-	}{
-		{env: "", wantPrefix: ""},
-		{env: "sha256", wantPrefix: ""},
-		{env: "sha384", wantPrefix: "v2-sha384."},
-	}
-	for _, tt := range tests {
-		t.Run("env="+tt.env, func(t *testing.T) {
-			setenv(t, cookieAlgorithmEnvVar, tt.env)
-			c := testReturnURLConfig(t)
-			h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			// An unauthenticated request starts a login and sets the CSRF
-			// cookie.
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/resource", nil))
-			if w.Code != http.StatusSeeOther {
-				t.Fatalf("status = %d, want 303", w.Code)
-			}
-			var csrf *http.Cookie
-			for _, cookie := range w.Result().Cookies() {
-				if cookie.Name == csrfCookieName(c.Cookie.Name) {
-					csrf = cookie
-				}
-			}
-			if csrf == nil {
-				t.Fatal("no CSRF cookie")
-			}
-			if got := strings.Count(csrf.Value, "."); tt.wantPrefix == "" && got != 1 {
-				t.Errorf("CSRF cookie %q is not in the legacy format", csrf.Value)
-			}
-			if tt.wantPrefix != "" && !strings.HasPrefix(csrf.Value, tt.wantPrefix) {
-				t.Errorf("CSRF cookie %q does not start with %q", csrf.Value, tt.wantPrefix)
-			}
-
-			// Auth cookies in both formats are accepted.
-			for _, alg := range []cookieAlgorithm{cookieAlgorithmSHA256, cookieAlgorithmSHA384} {
-				signer := &cookieSigner{key: []byte(testCookieSecret), algorithm: alg}
-				v, err := newAuthCookie(signer, time.Now().Add(time.Hour), "user@example.com", "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				r := httptest.NewRequest(http.MethodGet, "/resource", nil)
-				r.AddCookie(&http.Cookie{Name: c.Cookie.Name, Value: v})
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				if w.Code != http.StatusNotFound {
-					t.Errorf("auth cookie algorithm %d: status = %d, want 404 from the next handler", alg, w.Code)
-				}
-			}
-		})
-	}
-
-	t.Run("invalid", func(t *testing.T) {
-		setenv(t, cookieAlgorithmEnvVar, "md5")
-		_, err := New(context.Background(), http.NotFoundHandler(), testReturnURLConfig(t), "test")
-		if err == nil || !strings.Contains(err.Error(), cookieAlgorithmEnvVar) {
-			t.Fatalf("New() error = %v, want an error that names %s", err, cookieAlgorithmEnvVar)
-		}
-	})
-}
-
-// TestCookieAlgorithmMigration checks the cookie flows that a rolling upgrade
-// depends on: an in-flight login with a legacy CSRF cookie, and the auth
-// cookie that the callback issues.
-func TestCookieAlgorithmMigration(t *testing.T) {
-	config := CreateConfig()
-	config.Cookie.duration = time.Hour
-	legacy := newCookieSigner(testCookieSecret)
-	v2 := &cookieSigner{key: []byte(testCookieSecret), algorithm: cookieAlgorithmSHA384}
-
-	// A CSRF cookie from a SHA-256 instance is accepted by a SHA-384
-	// instance, and the reverse.
-	for _, pair := range []struct{ writer, reader *cookieSigner }{{legacy, v2}, {v2, legacy}} {
-		value, err := newCSRFCookie(pair.writer, time.Now().Add(time.Hour), "nonce", "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodGet, "/oidc/callback", nil)
-		r.AddCookie(&http.Cookie{Name: csrfCookieName(config.Cookie.Name), Value: value})
-		got, err := newCSRFCookieFromRequest(r, pair.reader, csrfCookieName(config.Cookie.Name))
-		if err != nil {
-			t.Fatalf("CSRF cookie %q: %v", value, err)
-		}
-		if got.Nonce != "nonce" {
-			t.Errorf("nonce = %q", got.Nonce)
-		}
-	}
-
-	// An expired legacy cookie is still rejected as expired.
-	value, err := newCSRFCookie(legacy, time.Now().Add(-time.Minute), "nonce", "/")
+// TestNew_CookieFormat checks that the middleware writes CSRF cookies in the
+// HMAC-SHA-384 format and reads auth cookies in both formats.
+func TestNew_CookieFormat(t *testing.T) {
+	c := testReturnURLConfig(t)
+	h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// An unauthenticated request starts a login and sets the CSRF cookie.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/resource", nil))
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303", w.Code)
+	}
+	var csrf *http.Cookie
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == csrfCookieName(c.Cookie.Name) {
+			csrf = cookie
+		}
+	}
+	if csrf == nil {
+		t.Fatal("no CSRF cookie")
+	}
+	if !strings.HasPrefix(csrf.Value, "v2-sha384.") {
+		t.Errorf("CSRF cookie %q does not start with %q", csrf.Value, "v2-sha384.")
+	}
+
+	// Auth cookies in both formats are accepted.
+	signer := newCookieSigner(testCookieSecret)
+	v2, err := newAuthCookie(signer, time.Now().Add(time.Hour), "user@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{v2, toLegacyCookie(t, signer, v2)} {
+		r := httptest.NewRequest(http.MethodGet, "/resource", nil)
+		r.AddCookie(&http.Cookie{Name: c.Cookie.Name, Value: v})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("auth cookie %q: status = %d, want 404 from the next handler", v, w.Code)
+		}
+	}
+}
+
+// TestCookieAlgorithmMigration checks the cookie flows that a rolling upgrade
+// from v0.5.1 depends on: an in-flight login with a legacy CSRF cookie from a
+// v0.5.1 instance, and the auth cookie that the callback issues.
+func TestCookieAlgorithmMigration(t *testing.T) {
+	config := CreateConfig()
+	config.Cookie.duration = time.Hour
+	signer := newCookieSigner(testCookieSecret)
+
+	// A CSRF cookie in the legacy format is accepted.
+	v2, err := newCSRFCookie(signer, time.Now().Add(time.Hour), "nonce", "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := toLegacyCookie(t, signer, v2)
 	r := httptest.NewRequest(http.MethodGet, "/oidc/callback", nil)
 	r.AddCookie(&http.Cookie{Name: csrfCookieName(config.Cookie.Name), Value: value})
-	if _, err := newCSRFCookieFromRequest(r, v2, csrfCookieName(config.Cookie.Name)); !errors.Is(err, errExpiredCookie) {
+	got, err := newCSRFCookieFromRequest(r, signer, csrfCookieName(config.Cookie.Name))
+	if err != nil {
+		t.Fatalf("CSRF cookie %q: %v", value, err)
+	}
+	if got.Nonce != "nonce" {
+		t.Errorf("nonce = %q", got.Nonce)
+	}
+
+	// An expired legacy cookie is still rejected as expired.
+	v2, err = newCSRFCookie(signer, time.Now().Add(-time.Minute), "nonce", "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = httptest.NewRequest(http.MethodGet, "/oidc/callback", nil)
+	r.AddCookie(&http.Cookie{Name: csrfCookieName(config.Cookie.Name), Value: toLegacyCookie(t, signer, v2)})
+	if _, err := newCSRFCookieFromRequest(r, signer, csrfCookieName(config.Cookie.Name)); !errors.Is(err, errExpiredCookie) {
 		t.Errorf("expired legacy CSRF cookie: want=%v got=%v", errExpiredCookie, err)
 	}
 
-	// The callback issues the auth cookie in the configured format.
-	h := &oidcCallbackHandler{debug: log.New(io.Discard, "", 0), config: config, signer: v2}
+	// The callback issues the auth cookie in the HMAC-SHA-384 format.
+	h := &oidcCallbackHandler{debug: log.New(io.Discard, "", 0), config: config, signer: signer}
 	w := httptest.NewRecorder()
 	if err := h.setCookie(w, "user@example.com", ""); err != nil {
 		t.Fatal(err)
@@ -311,30 +249,11 @@ func TestCookieAlgorithmMigration(t *testing.T) {
 	if len(cookies) != 1 || !strings.HasPrefix(cookies[0].Value, "v2-sha384.") {
 		t.Fatalf("auth cookies = %v, want one v2-sha384 cookie", cookies)
 	}
-	ac, _, err := newAuthCookieFromRequest(cookieRequest(cookies), legacy, config.Cookie.Name)
+	ac, _, err := newAuthCookieFromRequest(cookieRequest(cookies), signer, config.Cookie.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ac.Email != "user@example.com" {
 		t.Errorf("email = %q", ac.Email)
 	}
-}
-
-// setenv sets an environment variable for the duration of the test. It does
-// not use t.Setenv because, under Yaegi, interpreted code reads its own copy
-// of the environment, and t.Setenv only changes the process environment.
-// Calls to os.Setenv from interpreted code change the copy.
-func setenv(t *testing.T, key, value string) {
-	t.Helper()
-	old, ok := os.LookupEnv(key)
-	if err := os.Setenv(key, value); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if ok {
-			os.Setenv(key, old)
-		} else {
-			os.Unsetenv(key)
-		}
-	})
 }
