@@ -207,7 +207,7 @@ func TestNew_CookieAlgorithmEnv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("env="+tt.env, func(t *testing.T) {
 			setenv(t, cookieAlgorithmEnvVar, tt.env)
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
 			if err != nil {
 				t.Fatal(err)
@@ -238,7 +238,7 @@ func TestNew_CookieAlgorithmEnv(t *testing.T) {
 
 			// Auth cookies in both formats are accepted.
 			for _, alg := range []cookieAlgorithm{cookieAlgorithmSHA256, cookieAlgorithmSHA384} {
-				signer := &cookieSigner{key: []byte(c.Cookie.Secret), algorithm: alg}
+				signer := &cookieSigner{key: []byte(testCookieSecret), algorithm: alg}
 				v, err := newAuthCookie(signer, time.Now().Add(time.Hour), "user@example.com", "")
 				if err != nil {
 					t.Fatal(err)
@@ -256,7 +256,7 @@ func TestNew_CookieAlgorithmEnv(t *testing.T) {
 
 	t.Run("invalid", func(t *testing.T) {
 		setenv(t, cookieAlgorithmEnvVar, "md5")
-		_, err := New(context.Background(), http.NotFoundHandler(), testReturnURLConfig(), "test")
+		_, err := New(context.Background(), http.NotFoundHandler(), testReturnURLConfig(t), "test")
 		if err == nil || !strings.Contains(err.Error(), cookieAlgorithmEnvVar) {
 			t.Fatalf("New() error = %v, want an error that names %s", err, cookieAlgorithmEnvVar)
 		}
@@ -268,10 +268,9 @@ func TestNew_CookieAlgorithmEnv(t *testing.T) {
 // cookie that the callback issues.
 func TestCookieAlgorithmMigration(t *testing.T) {
 	config := CreateConfig()
-	config.Cookie.Secret = "test-secret"
 	config.Cookie.duration = time.Hour
-	legacy := newCookieSigner(config.Cookie.Secret)
-	v2 := &cookieSigner{key: []byte(config.Cookie.Secret), algorithm: cookieAlgorithmSHA384}
+	legacy := newCookieSigner(testCookieSecret)
+	v2 := &cookieSigner{key: []byte(testCookieSecret), algorithm: cookieAlgorithmSHA384}
 
 	// A CSRF cookie from a SHA-256 instance is accepted by a SHA-384
 	// instance, and the reverse.

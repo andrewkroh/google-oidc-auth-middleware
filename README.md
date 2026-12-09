@@ -19,9 +19,8 @@ authorized.
 
 ## Configuration
 
-Options are grouped by their top-level key. Each secret has an inline option
-and a file option. Set the file option (recommended) or the inline option, not
-both. See [Reading secrets from files](#reading-secrets-from-files).
+Options are grouped by their top-level key. The middleware reads its secrets
+from files. See [Reading secrets from files](#reading-secrets-from-files).
 
 ### OIDC
 
@@ -29,14 +28,9 @@ both. See [Reading secrets from files](#reading-secrets-from-files).
 
   OAuth client ID.
 
-- **`oidc.clientSecretFile`** (required, or use `oidc.clientSecret`)
+- **`oidc.clientSecretFile`** (required)
 
-  **Recommended.** Path to a file that contains the OAuth client secret.
-
-- **`oidc.clientSecret`**
-
-  OAuth client secret. **Not recommended.** Traefik shows this value in clear
-  text in its dashboard, API, and debug log. Use `oidc.clientSecretFile`.
+  Path to a file that contains the OAuth client secret.
 
 - **`oidc.callbackPath`** (default: `/oidc/callback`)
 
@@ -64,17 +58,11 @@ both. See [Reading secrets from files](#reading-secrets-from-files).
 
 ### Cookie
 
-- **`cookie.secretFile`** (required, or use `cookie.secret`)
+- **`cookie.secretFile`** (required)
 
-  **Recommended.** Path to a file that contains the HMAC key for cookie
-  signing, which gives integrity protection to cookies. Use a random key of at
-  least 48 bytes. See [Making a strong cookie secret](#making-a-strong-cookie-secret).
-
-- **`cookie.secret`**
-
-  The HMAC key for cookie signing. **Not recommended.** Traefik shows this
-  value in clear text in its dashboard, API, and debug log. Use
-  `cookie.secretFile`.
+  Path to a file that contains the HMAC key for cookie signing, which gives
+  integrity protection to cookies. Use a random key of at least 48 bytes. See
+  [Making a strong cookie secret](#making-a-strong-cookie-secret).
 
 - **`cookie.name`** (default: `oidc_auth`)
 
@@ -298,11 +286,10 @@ http:
 
 ## Reading secrets from files
 
-We recommend that you always use `oidc.clientSecretFile` and
-`cookie.secretFile`. The inline `oidc.clientSecret` and `cookie.secret` options
-continue to work for existing configurations, but they are not safe. Traefik
-does not treat plugin configuration as secret, and it shows the inline values
-in clear text in:
+The middleware reads the OAuth client secret from `oidc.clientSecretFile` and
+the cookie secret from `cookie.secretFile`. Secrets cannot be set inline in the
+plugin configuration, because Traefik does not treat plugin configuration as
+secret. It shows the values in clear text in:
 
 - the Traefik dashboard and API (for example `/api/http/middlewares` and
   `/api/rawdata`),
@@ -312,6 +299,11 @@ in clear text in:
 
 A person who has the cookie secret can make a valid cookie for any email
 address. With the file options, Traefik shows only the paths.
+
+Versions before 1.0 also had the inline options `oidc.clientSecret` and
+`cookie.secret`. They are removed. If the configuration still sets one, the
+middleware does not start, and the error names the file option to use
+instead.
 
 The files must be readable by the Traefik process. With Kubernetes, mount them
 from a Secret volume. With Docker Compose, use
@@ -337,9 +329,6 @@ services:
 Compose mounts each secret at `/run/secrets/<name>`, which are the paths in the
 [example config](#example-config).
 
-- A file option and its inline option cannot be set together. An inline value
-  that is left in the configuration stays visible, so the middleware does not
-  start and the error names the option to remove.
 - White space at the start and the end of the file content is removed, so a
   file that ends with a newline works.
 - The middleware does not start if a file is missing, cannot be read, is

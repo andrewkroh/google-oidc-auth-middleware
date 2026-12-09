@@ -12,17 +12,28 @@ import (
 	"time"
 )
 
-func testReturnURLConfig() *Config {
+// testCookieSecret is the HMAC key in the secret file of setTestSecretFiles.
+const testCookieSecret = "test-secret"
+
+// setTestSecretFiles writes the cookie secret and the client secret to files
+// and sets the file options of c.
+func setTestSecretFiles(t *testing.T, c *Config) {
+	t.Helper()
+	c.Cookie.SecretFile = writeSecretFile(t, testCookieSecret)
+	c.OIDC.ClientSecretFile = writeSecretFile(t, "test-client-secret")
+}
+
+func testReturnURLConfig(t *testing.T) *Config {
+	t.Helper()
 	c := CreateConfig()
-	c.Cookie.Secret = "test-secret"
+	setTestSecretFiles(t, c)
 	c.OIDC.ClientID = "test-client"
-	c.OIDC.ClientSecret = "test-client-secret"
 	c.Authorized.Emails = []string{"user@example.com"}
 	return c
 }
 
 func TestReturnURLIgnoresUntrustedForwardedOrigin(t *testing.T) {
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +47,7 @@ func TestReturnURLIgnoresUntrustedForwardedOrigin(t *testing.T) {
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", w.Code)
 	}
-	csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(c.Cookie.Secret), csrfCookieName(c.Cookie.Name))
+	csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(testCookieSecret), csrfCookieName(c.Cookie.Name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +67,7 @@ func cookieRequest(cookies []*http.Cookie) *http.Request {
 func TestReturnURLRejectsNetworkPath(t *testing.T) {
 	for _, path := range []string{"//outside.example.net/path", "/\\outside.example.net/path", "/%2foutside.example.net/path", "/%5coutside.example.net/path"} {
 		t.Run(path, func(t *testing.T) {
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +90,7 @@ func TestReturnURLRejectsNetworkPath(t *testing.T) {
 }
 
 func TestCentralReturnDefaultsToCookieDomain(t *testing.T) {
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	c.OIDC.RedirectHost = "auth.example.com"
 	c.Cookie.Domain = ".example.com"
 	h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
@@ -116,7 +127,7 @@ func TestCentralReturnDefaultsToCookieDomain(t *testing.T) {
 				}
 				return
 			}
-			csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(c.Cookie.Secret), csrfCookieName(c.Cookie.Name))
+			csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(testCookieSecret), csrfCookieName(c.Cookie.Name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +139,7 @@ func TestCentralReturnDefaultsToCookieDomain(t *testing.T) {
 }
 
 func TestCentralReturnDefaultsToHTTPWhenInsecure(t *testing.T) {
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	c.OIDC.RedirectHost = "auth.localhost"
 	c.Cookie.Domain = ".localhost"
 	c.Cookie.Insecure = true
@@ -143,7 +154,7 @@ func TestCentralReturnDefaultsToHTTPWhenInsecure(t *testing.T) {
 }
 
 func TestCentralReturnURL(t *testing.T) {
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	c.OIDC.RedirectHost = "auth.example.com"
 	c.Cookie.Domain = ".example.com"
 	c.OIDC.ReturnURLOrigins = []string{"https://app1.example.com", "https://app2.example.com:8443"}
@@ -178,7 +189,7 @@ func TestCentralReturnURL(t *testing.T) {
 				}
 				return
 			}
-			csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(c.Cookie.Secret), csrfCookieName(c.Cookie.Name))
+			csrf, err := newCSRFCookieFromRequest(cookieRequest(w.Result().Cookies()), newCookieSigner(testCookieSecret), csrfCookieName(c.Cookie.Name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +227,7 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 		{"https://com", false},
 	} {
 		t.Run(tt.origin, func(t *testing.T) {
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			c.OIDC.RedirectHost = "auth.example.com"
 			c.Cookie.Domain = ".example.com"
 			c.OIDC.ReturnURLOrigins = []string{tt.origin}
@@ -226,12 +237,12 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 			}
 		})
 	}
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	c.OIDC.ReturnURLOrigins = []string{"https://app.example.com"}
 	if _, err := New(context.Background(), http.NotFoundHandler(), c, "test"); err == nil || !strings.Contains(err.Error(), "requires oidc.redirectHost") {
 		t.Errorf("New() error = %v, want returnURLOrigins requires redirectHost", err)
 	}
-	c = testReturnURLConfig()
+	c = testReturnURLConfig(t)
 	c.OIDC.RedirectHost = "auth.example.com"
 	c.Cookie.Domain = ".example.com"
 	c.OIDC.ReturnURLOrigins = []string{"https://app1.example.com", "https://outside.net"}
@@ -239,7 +250,7 @@ func TestReturnOriginConfigValidation(t *testing.T) {
 		!strings.Contains(err.Error(), `"https://outside.net"`) || !strings.Contains(err.Error(), `".example.com"`) {
 		t.Errorf("New() error = %v, want error naming the entry and cookie.domain", err)
 	}
-	c = testReturnURLConfig()
+	c = testReturnURLConfig(t)
 	c.Cookie.Insecure = true
 	c.Cookie.Domain = ".example.com"
 	c.OIDC.RedirectHost = "auth.example.com"
@@ -291,7 +302,7 @@ func TestValidateReturnURL(t *testing.T) {
 		{"javascript scheme", "javascript:alert(1)", false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			if tt.central {
 				c.OIDC.RedirectHost = "auth.example.com"
 				c.Cookie.Domain = ".example.com"
@@ -319,7 +330,7 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 		{"network-path return", "//outside.example.net/landing", false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			if tt.central {
 				c.OIDC.RedirectHost = "auth.example.com"
 				c.Cookie.Domain = ".example.com"
@@ -328,7 +339,7 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 			provider := newTestProvider(t, c.OIDC.ClientID)
 			provider.setNonce("state")
 			h := &oidcCallbackHandler{
-				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret),
+				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(testCookieSecret),
 				tokenEndpoint: provider.tokenURL, jwksEndpoint: provider.jwksURL,
 			}
 			// A valid signature does not make a URL from a previous flow safe to use.
@@ -358,11 +369,11 @@ func TestCallbackValidatesSignedReturnURL(t *testing.T) {
 }
 
 func TestReturnURLRejectionIsLogged(t *testing.T) {
-	c := testReturnURLConfig()
+	c := testReturnURLConfig(t)
 	c.OIDC.RedirectHost = "auth.example.com"
 	c.Cookie.Domain = ".example.com"
 	var buf strings.Builder
-	h := &authnRedirectHandler{debug: log.New(&buf, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret)}
+	h := &authnRedirectHandler{debug: log.New(&buf, "", 0), config: c, signer: newCookieSigner(testCookieSecret)}
 	r := httptest.NewRequest("GET", "/resource", nil)
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.Header.Set("X-Forwarded-Host", "outside.net")
@@ -389,7 +400,7 @@ func TestReturnURLRoundTripKeepsPath(t *testing.T) {
 		"/search?q=caf\xc3\xa9",
 	} {
 		t.Run(path, func(t *testing.T) {
-			c := testReturnURLConfig()
+			c := testReturnURLConfig(t)
 			h, err := New(context.Background(), http.NotFoundHandler(), c, "test")
 			if err != nil {
 				t.Fatal(err)
@@ -411,7 +422,7 @@ func TestReturnURLRoundTripKeepsPath(t *testing.T) {
 			provider := newTestProvider(t, c.OIDC.ClientID)
 			provider.setNonce(authURL.Query().Get("nonce"))
 			cb := &oidcCallbackHandler{
-				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(c.Cookie.Secret),
+				debug: log.New(io.Discard, "", 0), config: c, signer: newCookieSigner(testCookieSecret),
 				tokenEndpoint: provider.tokenURL, jwksEndpoint: provider.jwksURL,
 			}
 			r = httptest.NewRequest("GET", "/oidc/callback?code=code&state="+url.QueryEscape(state), nil)

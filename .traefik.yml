@@ -6,15 +6,14 @@ import: github.com/andrewkroh/google-oidc-auth-middleware
 
 summary: Google OpenID Connect authentication middleware.
 
-# The Traefik Plugin Catalog creates the middleware with this configuration.
-# It uses the inline secret options because the catalog has no secret files.
-# In a real configuration, use oidc.clientSecretFile and cookie.secretFile.
+# The Traefik Plugin Catalog shows this configuration as the example on the
+# plugin page. The paths are where Docker Compose mounts secrets.
 testData:
   oidc:
     clientID: example.apps.googleusercontent.com
-    clientSecret: fake-secret
+    clientSecretFile: /run/secrets/oidc_client_secret
   cookie:
-    secret: mySecretKey
+    secretFile: /run/secrets/oidc_cookie_secret
   authorized:
     emails:
       - name@gmail.com
